@@ -56,7 +56,7 @@ public static class HtmlTableParser
     /// DISTRICT" contest names) would otherwise get smashed into one
     /// unreadable word.
     /// </summary>
-    private static string CellText(IElement cell)
+    internal static string CellText(IElement cell)
     {
         var text = new System.Text.StringBuilder();
         foreach (var node in cell.ChildNodes)

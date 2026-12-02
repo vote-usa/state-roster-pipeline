@@ -53,6 +53,22 @@ public sealed class WvNormalizeTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => new WvCollector(2026, _dir, _inputRoot, links: Links).Normalize(new CaptureReader(_dir)));
     }
 
+    [Fact]
+    public void Extract_ReadsEveryPageIntoOneCandidateTable()
+    {
+        var sink = new RawSink(_dir, "1", "WV", 2026);
+        RecordPage(sink, 0, Candidate(101, 42, "2026-05-12", "PRIMARY", "JANE Q. PUBLIC"));
+        RecordPage(sink, 1, Candidate(201, 43, "2026-11-03", "GENERAL", "ANN ROE"));
+
+        var table = Assert.Single(new WvExtractor().Extract(new CaptureReader(_dir)));
+
+        Assert.Equal("candidates-page: data.candidates[]", table.Name);
+        Assert.Equal("(page)", table.Columns[0]);
+        var name = table.Columns.ToList().IndexOf("candidateBallotName");
+        Assert.Equal(["0", "1"], table.Rows.Select(r => r[0]));
+        Assert.Equal(["JANE Q. PUBLIC", "ANN ROE"], table.Rows.Select(r => r[name]));
+    }
+
     private static void RecordPage(RawSink sink, int page, params string[] candidates) =>
         sink.Record(
             "POST", "https://candidates.wvsos.gov/candidate-web-api/candidates", $"request-{page}", 200, "application/json",

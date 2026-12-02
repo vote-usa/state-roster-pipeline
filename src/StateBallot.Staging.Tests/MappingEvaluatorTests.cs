@@ -93,4 +93,63 @@ public class MappingEvaluatorTests
         var mapping = new ResolvedMapping([first, Plain(Col("candidateLastName"))], [Step("concat", ("separator", " "))]);
         Assert.Equal("s capito", Evaluator.Evaluate(mapping, Row));
     }
+
+    [Fact]
+    public void AnInputFromAnotherTable_ReadsEmpty()
+    {
+        var mapping = new ResolvedMapping(
+            [
+                Plain(new MappingInput { Kind = MappingInputKinds.Column, SourceTable = "candidates", SourceColumn = "partyCode" }),
+                Plain(new MappingInput { Kind = MappingInputKinds.Column, SourceTable = "elections", SourceColumn = "partyCode" }),
+            ],
+            [Step("concat", ("separator", "|"))]);
+
+        Assert.Equal("R|", Evaluator.Evaluate(mapping, Row, "candidates"));
+        Assert.Equal("R|R", Evaluator.Evaluate(mapping, Row));
+    }
+
+    [Fact]
+    public void ARunawayPattern_TimesOutInsteadOfHanging()
+    {
+        var row = new Dictionary<string, string> { ["x"] = new string('a', 40) + "!" };
+        var mapping = new ResolvedMapping([Plain(Col("x"))], [Step("regex_extract", ("pattern", "^(a+)+$"))]);
+
+        Assert.Throws<System.Text.RegularExpressions.RegexMatchTimeoutException>(() => Evaluator.Evaluate(mapping, row));
+    }
+
+    private static RowFilter Filter(string column, string op, string? value = null, string? table = null) =>
+        new() { SourceTable = table, SourceColumn = column, Operator = op, Value = value };
+
+    [Theory]
+    [InlineData("equals", " r ", true)]
+    [InlineData("equals", "D", false)]
+    [InlineData("not_equals", "D", true)]
+    [InlineData("contains", "MOORE", true)]
+    [InlineData("not_contains", "Moore", false)]
+    [InlineData("matches", "^shelley moore", true)]
+    [InlineData("not_matches", "^shelley moore", false)]
+    public void Filters_CompareTrimmedText_IgnoringCase(string op, string value, bool kept)
+    {
+        var column = op.Contains("equals") ? "partyCode" : "candidateBallotName";
+        Assert.Equal(kept, Evaluator.Keeps([Filter(column, op, value)], Row));
+    }
+
+    [Fact]
+    public void Filters_Empty_AndNotEmpty()
+    {
+        Assert.True(Evaluator.Keeps([Filter("middle", "empty")], Row));
+        Assert.False(Evaluator.Keeps([Filter("middle", "not_empty")], Row));
+    }
+
+    [Fact]
+    public void Filters_AllMustPass() =>
+        Assert.False(Evaluator.Keeps([Filter("partyCode", "equals", "R"), Filter("middle", "not_empty")], Row));
+
+    [Fact]
+    public void Filters_SkipTablesWithoutTheColumn_OrNamedForAnotherTable()
+    {
+        Assert.True(Evaluator.Keeps([Filter("notThere", "not_empty")], Row));
+        Assert.True(Evaluator.Keeps([Filter("partyCode", "equals", "D", table: "other")], Row, "candidates"));
+        Assert.False(Evaluator.Keeps([Filter("partyCode", "equals", "D", table: "candidates")], Row, "candidates"));
+    }
 }

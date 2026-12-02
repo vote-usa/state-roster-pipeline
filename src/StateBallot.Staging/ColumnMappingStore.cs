@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Dapper;
 
 namespace StateBallot.Staging;
@@ -5,7 +6,14 @@ namespace StateBallot.Staging;
 public sealed class ColumnMappingStore
 {
     private const string GroupSelect =
-        "SELECT MappingGroupId, Name, StateCode, Year, ElectionType, Party, Description, CreatedAt, UpdatedAt FROM MappingGroups";
+        """
+        SELECT MappingGroupId, Name, StateCode, Year, ElectionType, Party, Description, CreatedAt, UpdatedAt,
+            (SELECT MAX(v.Version) FROM MappingVersions v WHERE v.MappingGroupId = MappingGroups.MappingGroupId) AS LatestVersion
+        FROM MappingGroups
+        """;
+
+    private const string VersionSelect =
+        "SELECT MappingVersionId, MappingGroupId, Version, CaptureId, SavedBy, Note, CreatedAt FROM MappingVersions";
 
     private static readonly IReadOnlyDictionary<string, int> CatalogOrder = CandidateTargetColumns.All
         .Select((c, i) => (c.Name, i))
@@ -52,36 +60,79 @@ public sealed class ColumnMappingStore
         if (await GetGroupAsync(sourceGroupId, ct) is null)
             throw new ArgumentException($"No mapping group with id {sourceGroupId}.", nameof(sourceGroupId));
 
-        var columns = await GetColumnsAsync(sourceGroupId, ct);
+        var latest = await GetSnapshotAsync(sourceGroupId, null, ct);
         var created = await CreateGroupAsync(target, ct);
-        if (columns.Count > 0)
-            await SaveColumnsAsync(created.MappingGroupId, columns, ct);
+        if (latest?.Version is { } version)
+        {
+            await SaveVersionAsync(created.MappingGroupId, new SaveMappingVersion
+            {
+                CaptureId = version.CaptureId,
+                SavedBy = version.SavedBy,
+                Note = $"Cloned from group {sourceGroupId} version {version.Version}.",
+                Columns = latest.Columns,
+                Ignored = latest.Ignored,
+                Filters = latest.Filters,
+            }, ct);
+            created = (await GetGroupAsync(created.MappingGroupId, ct))!;
+        }
         return created;
     }
 
-    public async Task<List<TargetColumnMapping>> GetColumnsAsync(int groupId, CancellationToken ct = default)
+    /// <summary>The group's saved versions, newest first.</summary>
+    public async Task<IReadOnlyList<MappingVersion>> ListVersionsAsync(int groupId, CancellationToken ct = default)
     {
         await using var cn = await _db.OpenStagingAsync(ct);
-
-        var targets = (await cn.QueryAsync<(int TargetMappingId, string TargetColumn)>(new CommandDefinition(
-            "SELECT TargetMappingId, TargetColumn FROM TargetMappings WHERE MappingGroupId = @Id",
-            new { Id = groupId }, cancellationToken: ct))).ToList();
-
-        var inputs = await cn.QueryAsync<(int MappingInputId, int TargetMappingId, string Kind, string? SourceColumn, string? ManualValue)>(new CommandDefinition(
-            """
-            SELECT i.MappingInputId, i.TargetMappingId, i.Kind, i.SourceColumn, i.ManualValue
-            FROM MappingInputs i JOIN TargetMappings t ON i.TargetMappingId = t.TargetMappingId
-            WHERE t.MappingGroupId = @Id ORDER BY i.TargetMappingId, i.Position
-            """,
+        var versions = await cn.QueryAsync<MappingVersion>(new CommandDefinition(
+            $"{VersionSelect} WHERE MappingGroupId = @Id ORDER BY Version DESC",
             new { Id = groupId }, cancellationToken: ct));
+        return versions.ToList();
+    }
+
+    /// <summary>
+    /// One version of the group's mapping, the newest when <paramref name="version"/> is null.
+    /// A group with nothing saved yet gives an empty snapshot; a version that doesn't exist gives null.
+    /// </summary>
+    public async Task<MappingSnapshot?> GetSnapshotAsync(int groupId, int? version, CancellationToken ct = default)
+    {
+        await using var cn = await _db.OpenStagingAsync(ct);
+        var found = await cn.QuerySingleOrDefaultAsync<MappingVersion>(new CommandDefinition(
+            version is null
+                ? $"{VersionSelect} WHERE MappingGroupId = @Id ORDER BY Version DESC LIMIT 1"
+                : $"{VersionSelect} WHERE MappingGroupId = @Id AND Version = @Version",
+            new { Id = groupId, Version = version }, cancellationToken: ct));
+
+        if (found is null)
+            return version is null ? new MappingSnapshot(null, [], [], []) : null;
+
+        return new MappingSnapshot(
+            found,
+            await ReadColumnsAsync(cn, found.MappingVersionId, ct),
+            await ReadIgnoredAsync(cn, found.MappingVersionId, ct),
+            await ReadFiltersAsync(cn, found.MappingVersionId, ct));
+    }
+
+    private static async Task<List<TargetColumnMapping>> ReadColumnsAsync(
+        System.Data.Common.DbConnection cn, int versionId, CancellationToken ct)
+    {
+        var targets = (await cn.QueryAsync<(int TargetMappingId, string TargetColumn)>(new CommandDefinition(
+            "SELECT TargetMappingId, TargetColumn FROM TargetMappings WHERE MappingVersionId = @Id",
+            new { Id = versionId }, cancellationToken: ct))).ToList();
+
+        var inputs = await cn.QueryAsync<(int MappingInputId, int TargetMappingId, string Kind, string? SourceTable, string? SourceColumn, string? ManualValue)>(new CommandDefinition(
+            """
+            SELECT i.MappingInputId, i.TargetMappingId, i.Kind, i.SourceTable, i.SourceColumn, i.ManualValue
+            FROM MappingInputs i JOIN TargetMappings t ON i.TargetMappingId = t.TargetMappingId
+            WHERE t.MappingVersionId = @Id ORDER BY i.TargetMappingId, i.Position
+            """,
+            new { Id = versionId }, cancellationToken: ct));
 
         var targetRulesets = await cn.QueryAsync<(int TargetMappingId, int RulesetId)>(new CommandDefinition(
             """
             SELECT r.TargetMappingId, r.RulesetId
             FROM TargetMappingRulesets r JOIN TargetMappings t ON r.TargetMappingId = t.TargetMappingId
-            WHERE t.MappingGroupId = @Id ORDER BY r.Position
+            WHERE t.MappingVersionId = @Id ORDER BY r.Position
             """,
-            new { Id = groupId }, cancellationToken: ct));
+            new { Id = versionId }, cancellationToken: ct));
 
         var inputRulesets = await cn.QueryAsync<(int MappingInputId, int RulesetId)>(new CommandDefinition(
             """
@@ -89,9 +140,9 @@ public sealed class ColumnMappingStore
             FROM MappingInputRulesets r
             JOIN MappingInputs i ON r.MappingInputId = i.MappingInputId
             JOIN TargetMappings t ON i.TargetMappingId = t.TargetMappingId
-            WHERE t.MappingGroupId = @Id ORDER BY r.Position
+            WHERE t.MappingVersionId = @Id ORDER BY r.Position
             """,
-            new { Id = groupId }, cancellationToken: ct));
+            new { Id = versionId }, cancellationToken: ct));
 
         var byTarget = targets.ToDictionary(
             t => t.TargetMappingId,
@@ -100,7 +151,7 @@ public sealed class ColumnMappingStore
 
         foreach (var i in inputs)
         {
-            var input = new MappingInput { Kind = i.Kind, SourceColumn = i.SourceColumn, ManualValue = i.ManualValue };
+            var input = new MappingInput { Kind = i.Kind, SourceTable = i.SourceTable, SourceColumn = i.SourceColumn, ManualValue = i.ManualValue };
             inputById[i.MappingInputId] = input;
             byTarget[i.TargetMappingId].Inputs.Add(input);
         }
@@ -116,13 +167,32 @@ public sealed class ColumnMappingStore
             .ToList();
     }
 
-    public async Task SaveColumnsAsync(int groupId, List<TargetColumnMapping> columns, CancellationToken ct = default)
+    private static async Task<List<IgnoredColumn>> ReadIgnoredAsync(
+        System.Data.Common.DbConnection cn, int versionId, CancellationToken ct) =>
+        (await cn.QueryAsync<IgnoredColumn>(new CommandDefinition(
+            "SELECT SourceTable, SourceColumn FROM IgnoredColumns WHERE MappingVersionId = @Id ORDER BY Position",
+            new { Id = versionId }, cancellationToken: ct))).ToList();
+
+    private static async Task<List<RowFilter>> ReadFiltersAsync(
+        System.Data.Common.DbConnection cn, int versionId, CancellationToken ct) =>
+        (await cn.QueryAsync<RowFilter>(new CommandDefinition(
+            "SELECT SourceTable, SourceColumn, Operator, Value FROM RowFilters WHERE MappingVersionId = @Id ORDER BY Position",
+            new { Id = versionId }, cancellationToken: ct))).ToList();
+
+    /// <summary>Saves the whole mapping as the group's next version. Earlier versions are left as they were.</summary>
+    public async Task<MappingSnapshot> SaveVersionAsync(int groupId, SaveMappingVersion save, CancellationToken ct = default)
     {
-        var entries = Clean(columns);
+        var entries = Clean(save.Columns);
+        var ignored = CleanIgnored(save.Ignored);
+        var filters = save.Filters.Select(CleanFilter).ToList();
+        var savedBy = (save.SavedBy ?? "").Trim();
+        if (savedBy.Length is 0 or > 100)
+            throw new ArgumentException("A saved mapping needs the saver's name (up to 100 characters).", nameof(save));
 
         await using var cn = await _db.OpenStagingAsync(ct);
         await using var tx = await cn.BeginTransactionAsync(ct);
 
+        // Also locks the group's row, so two saves can't both take the same next version number.
         var touched = await cn.ExecuteAsync(new CommandDefinition(
             "UPDATE MappingGroups SET UpdatedAt = UTC_TIMESTAMP() WHERE MappingGroupId = @Id",
             new { Id = groupId },
@@ -140,29 +210,55 @@ public sealed class ColumnMappingStore
                 transaction: tx, cancellationToken: ct))).ToList();
             var missing = links.Except(found.Select(r => r.RulesetId)).ToList();
             if (missing.Count > 0)
-                throw new ArgumentException($"No ruleset {string.Join(", ", missing)}.", nameof(columns));
+                throw new ArgumentException($"No ruleset {string.Join(", ", missing)}.", nameof(save));
 
+            // A deactivated ruleset the latest version already runs may stay; it can't be newly added.
             var linkedBefore = await cn.QueryAsync<int>(new CommandDefinition(
-                $"SELECT g.RulesetId FROM ({RulesetStore.MappingReferences}) g WHERE g.MappingGroupId = @Id",
+                $"""
+                SELECT m.RulesetId FROM ({RulesetStore.MappingReferences}) m
+                WHERE m.MappingVersionId = (SELECT MappingVersionId FROM MappingVersions WHERE MappingGroupId = @Id ORDER BY Version DESC LIMIT 1)
+                """,
                 new { Id = groupId },
                 transaction: tx, cancellationToken: ct));
             RulesetSteps.RefuseNewInactiveLinks(links, linkedBefore, found);
         }
 
-        // Cascades to MappingInputs and both ruleset reference tables.
-        await cn.ExecuteAsync(new CommandDefinition(
-            "DELETE FROM TargetMappings WHERE MappingGroupId = @Id",
-            new { Id = groupId },
+        var versionId = await cn.ExecuteScalarAsync<int>(new CommandDefinition(
+            """
+            INSERT INTO MappingVersions (MappingGroupId, Version, CaptureId, SavedBy, Note, CreatedAt)
+            SELECT @Id, COALESCE(MAX(Version), 0) + 1, @CaptureId, @SavedBy, @Note, UTC_TIMESTAMP()
+            FROM MappingVersions WHERE MappingGroupId = @Id;
+            SELECT LAST_INSERT_ID();
+            """,
+            new { Id = groupId, save.CaptureId, SavedBy = savedBy, Note = Blank(save.Note) },
             transaction: tx, cancellationToken: ct));
+
+        for (var position = 0; position < ignored.Count; position++)
+            await cn.ExecuteAsync(new CommandDefinition(
+                """
+                INSERT INTO IgnoredColumns (MappingVersionId, SourceTable, SourceColumn, Position)
+                VALUES (@VersionId, @SourceTable, @SourceColumn, @Position)
+                """,
+                new { VersionId = versionId, ignored[position].SourceTable, ignored[position].SourceColumn, Position = position },
+                transaction: tx, cancellationToken: ct));
+
+        for (var position = 0; position < filters.Count; position++)
+            await cn.ExecuteAsync(new CommandDefinition(
+                """
+                INSERT INTO RowFilters (MappingVersionId, SourceTable, SourceColumn, Operator, Value, Position)
+                VALUES (@VersionId, @SourceTable, @SourceColumn, @Operator, @Value, @Position)
+                """,
+                new { VersionId = versionId, filters[position].SourceTable, filters[position].SourceColumn, filters[position].Operator, filters[position].Value, Position = position },
+                transaction: tx, cancellationToken: ct));
 
         foreach (var entry in entries)
         {
             var targetId = await cn.ExecuteScalarAsync<int>(new CommandDefinition(
                 """
-                INSERT INTO TargetMappings (MappingGroupId, TargetColumn) VALUES (@MappingGroupId, @TargetColumn);
+                INSERT INTO TargetMappings (MappingVersionId, TargetColumn) VALUES (@VersionId, @TargetColumn);
                 SELECT LAST_INSERT_ID();
                 """,
-                new { MappingGroupId = groupId, entry.TargetColumn },
+                new { VersionId = versionId, entry.TargetColumn },
                 transaction: tx, cancellationToken: ct));
 
             for (var position = 0; position < entry.Inputs.Count; position++)
@@ -170,11 +266,11 @@ public sealed class ColumnMappingStore
                 var input = entry.Inputs[position];
                 var inputId = await cn.ExecuteScalarAsync<int>(new CommandDefinition(
                     """
-                    INSERT INTO MappingInputs (TargetMappingId, Kind, SourceColumn, ManualValue, Position)
-                    VALUES (@TargetMappingId, @Kind, @SourceColumn, @ManualValue, @Position);
+                    INSERT INTO MappingInputs (TargetMappingId, Kind, SourceTable, SourceColumn, ManualValue, Position)
+                    VALUES (@TargetMappingId, @Kind, @SourceTable, @SourceColumn, @ManualValue, @Position);
                     SELECT LAST_INSERT_ID();
                     """,
-                    new { TargetMappingId = targetId, input.Kind, input.SourceColumn, input.ManualValue, Position = position },
+                    new { TargetMappingId = targetId, input.Kind, input.SourceTable, input.SourceColumn, input.ManualValue, Position = position },
                     transaction: tx, cancellationToken: ct));
 
                 if (input.RulesetIds.Count > 0)
@@ -192,6 +288,7 @@ public sealed class ColumnMappingStore
         }
 
         await tx.CommitAsync(ct);
+        return (await GetSnapshotAsync(groupId, null, ct))!;
     }
 
     private static async Task<MappingGroup?> ReadGroupAsync(
@@ -251,6 +348,41 @@ public sealed class ColumnMappingStore
         return list.ToList();
     }
 
+    private static List<IgnoredColumn> CleanIgnored(List<IgnoredColumn> ignored) =>
+        ignored
+            .Where(c => !string.IsNullOrWhiteSpace(c.SourceColumn))
+            .Select(c => new IgnoredColumn { SourceTable = Blank(c.SourceTable), SourceColumn = c.SourceColumn.Trim() })
+            .DistinctBy(c => (c.SourceTable, c.SourceColumn))
+            .ToList();
+
+    private static RowFilter CleanFilter(RowFilter filter)
+    {
+        var column = Blank(filter.SourceColumn)
+            ?? throw new ArgumentException("A row filter needs a column.", nameof(filter));
+        var name = (filter.Operator ?? "").Trim().ToLowerInvariant();
+        if (!RowFilterOperators.TryGet(name, out var op))
+            throw new ArgumentException($"Unknown row filter operator '{filter.Operator}'.", nameof(filter));
+
+        // Kept verbatim, like manual values; comparisons trim it when they run.
+        var value = op.NeedsValue ? filter.Value ?? "" : null;
+        if (op.NeedsValue && name is not (RowFilterOperators.EqualTo or RowFilterOperators.NotEqualTo) && value!.Trim().Length == 0)
+            throw new ArgumentException($"The row filter on '{column}' needs a value to test for.", nameof(filter));
+
+        if (name is RowFilterOperators.Matches or RowFilterOperators.NotMatches)
+        {
+            try
+            {
+                _ = new Regex(value!);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ArgumentException($"The row filter on '{column}' has an invalid pattern: {ex.Message}", nameof(filter));
+            }
+        }
+
+        return new RowFilter { SourceTable = Blank(filter.SourceTable), SourceColumn = column, Operator = name, Value = value };
+    }
+
     private static MappingInput? CleanInput(MappingInput input)
     {
         var kind = (input.Kind ?? "").Trim().ToLowerInvariant();
@@ -258,9 +390,10 @@ public sealed class ColumnMappingStore
         return kind switch
         {
             MappingInputKinds.Column => Blank(input.SourceColumn) is { } c
-                ? new MappingInput { Kind = MappingInputKinds.Column, SourceColumn = c, RulesetIds = rulesetIds } : null,
-            MappingInputKinds.Manual => Blank(input.ManualValue) is { } v
-                ? new MappingInput { Kind = MappingInputKinds.Manual, ManualValue = v, RulesetIds = rulesetIds } : null,
+                ? new MappingInput { Kind = MappingInputKinds.Column, SourceTable = Blank(input.SourceTable), SourceColumn = c, RulesetIds = rulesetIds } : null,
+            // Kept verbatim: a manual " " or ", " is a real value, e.g. a separator input.
+            MappingInputKinds.Manual => !string.IsNullOrEmpty(input.ManualValue)
+                ? new MappingInput { Kind = MappingInputKinds.Manual, ManualValue = input.ManualValue, RulesetIds = rulesetIds } : null,
             _ => throw new ArgumentException($"Unknown mapping input kind '{input.Kind}'.", nameof(input)),
         };
     }

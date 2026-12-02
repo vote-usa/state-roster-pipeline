@@ -47,11 +47,13 @@ public class RulesetStepsTests
 
     private sealed class FailsOn(string bad) : IMappingEvaluator
     {
-        public string Evaluate(ResolvedMapping mapping, IReadOnlyDictionary<string, string> row)
+        public string Evaluate(ResolvedMapping mapping, IReadOnlyDictionary<string, string> row, string? table = null)
         {
             var value = mapping.Inputs.Single().Input.ManualValue!;
             return value == bad ? throw new System.Text.RegularExpressions.RegexMatchTimeoutException($"boom on {bad}") : value;
         }
+
+        public bool Keeps(IReadOnlyList<RowFilter> filters, IReadOnlyDictionary<string, string> row, string? table = null) => true;
     }
 
     [Fact]

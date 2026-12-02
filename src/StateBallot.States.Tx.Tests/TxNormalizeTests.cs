@@ -76,6 +76,26 @@ public sealed class TxNormalizeTests : IDisposable
         Assert.Contains("'candidates' (election=2)", ex.Message);
     }
 
+    [Fact]
+    public void Extract_ReadsElectionsAndCandidatesAsTheApiReturnsThem()
+    {
+        var config = new TxSourceConfig { Links = Links };
+        var sink = new RawSink(_dir, "1", "TX", 2026);
+        Record(sink, config.ElectionsUrl(2026), FetchTag.Of(TxElectionClient.Role), """
+            [ { "idElection": 2, "txElectionName": "2026 NOVEMBER GENERAL", "cdElectionType": "G", "dtElectionDate": "2026-11-03" } ]
+            """);
+        Record(sink, config.CandidatesUrl, FetchTag.Of(TxCandidateClient.Role, ("election", "2")), """
+            [ { "idCandidate": 9, "txFullNameBallot": "PAT SMITH ", "mailingAddress": { "txCity": "AUSTIN" } } ]
+            """);
+
+        var tables = new TxExtractor().Extract(new CaptureReader(_dir));
+
+        Assert.Equal(["elections", "candidates"], tables.Select(t => t.Name));
+        Assert.Equal(["idElection", "txElectionName", "cdElectionType", "dtElectionDate"], tables[0].Columns);
+        Assert.Equal(["(election)", "idCandidate", "txFullNameBallot", "mailingAddress.txCity"], tables[1].Columns);
+        Assert.Equal(["2", "9", "PAT SMITH ", "AUSTIN"], Assert.Single(tables[1].Rows));
+    }
+
     private static void Record(RawSink sink, string url, FetchTag tag, string json) =>
         sink.Record("GET", url, null, 200, "application/json", Encoding.UTF8.GetBytes(json), 5, null, tag);
 

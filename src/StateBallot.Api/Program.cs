@@ -18,14 +18,15 @@ var queries = new StagingQueries(db, dataRoot);
 var jobs = new JobStore(db);
 
 builder.Services.AddSingleton(db);
+builder.Services.AddSingleton(queries);
 builder.Services.AddSingleton(jobs);
 builder.Services.AddSingleton(new DataRoot(dataRoot));
+builder.Services.AddSingleton<CaptureTables>();
 builder.Services.AddHostedService<JobWorker>();
 
-// Column-mapping configuration (step 1): see MappingApi.
+// Column mapping: see MappingApi.
 builder.Services.AddSingleton<ColumnMappingStore>();
 builder.Services.AddSingleton<IMappingEvaluator, MappingEvaluator>();
-builder.Services.AddSingleton<ISourceLoader, SourceSampleLoader>();
 builder.Services.AddSingleton<RulesetStore>();
 
 var app = builder.Build();
@@ -130,6 +131,42 @@ api.MapGet("/captures/{id:int}/fetches/{seq:int}/payload", async (int id, int se
     if (!payload.ContentType.Contains("pdf", StringComparison.OrdinalIgnoreCase))
         response.Headers.ContentSecurityPolicy = "sandbox";
     return Results.File(payload.Path, payload.ContentType, enableRangeProcessing: true);
+});
+
+// The retrieve's data payloads as tables exactly as the source has them, the input for column mapping.
+// Extracted from the files on each request. Every table carries its full column list and row count;
+// rows are paged by offset and limit, and table picks one table by name.
+api.MapGet("/captures/{id:int}/tables", async (int id, string? table, int? offset, int? limit, CaptureTables captureTables, CancellationToken ct) =>
+{
+    var (capture, tables, error) = await captureTables.LoadAsync(id, ct);
+    if (error is not null)
+        return Results.NotFound(new { error });
+    if (table is not null)
+    {
+        tables = tables.Where(t => t.Name == table).ToList();
+        if (tables.Count == 0)
+            return Results.NotFound(new { error = $"Retrieve {id} has no table '{table}'." });
+    }
+
+    var skip = Math.Max(0, offset ?? 0);
+    var take = Math.Clamp(limit ?? 20, 0, 500);
+    return Results.Ok(new
+    {
+        captureId = id,
+        stateCode = capture!.StateCode,
+        tables = tables.Select(t => new
+        {
+            t.Name,
+            t.Role,
+            t.Part,
+            format = t.Format.ToString().ToLowerInvariant(),
+            t.Fetches,
+            t.Columns,
+            rowCount = t.Rows.Count,
+            offset = skip,
+            rows = t.Rows.Skip(skip).Take(take),
+        }),
+    });
 });
 
 api.MapGet("/runs/{id:int}", async (int id, CancellationToken ct) =>
