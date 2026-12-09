@@ -29,16 +29,22 @@ public sealed class RulesetStore
 {
     private const int DuplicateKeyErrorCode = 1062;
 
-    /// <summary>Every (MappingGroupId, RulesetId) a mapping references, at a target or on an input.</summary>
+    /// <summary>
+    /// Every (MappingGroupId, MappingVersionId, RulesetId) a saved mapping version references, at a target or
+    /// on an input. Every version counts, not only the latest, since an older version can still be opened.
+    /// </summary>
     internal const string MappingReferences =
         """
-        SELECT t.MappingGroupId, r.RulesetId
-        FROM TargetMappingRulesets r JOIN TargetMappings t ON t.TargetMappingId = r.TargetMappingId
+        SELECT v.MappingGroupId, v.MappingVersionId, r.RulesetId
+        FROM TargetMappingRulesets r
+        JOIN TargetMappings t ON t.TargetMappingId = r.TargetMappingId
+        JOIN MappingVersions v ON v.MappingVersionId = t.MappingVersionId
         UNION ALL
-        SELECT t.MappingGroupId, r.RulesetId
+        SELECT v.MappingGroupId, v.MappingVersionId, r.RulesetId
         FROM MappingInputRulesets r
         JOIN MappingInputs i ON i.MappingInputId = r.MappingInputId
         JOIN TargetMappings t ON t.TargetMappingId = i.TargetMappingId
+        JOIN MappingVersions v ON v.MappingVersionId = t.MappingVersionId
         """;
 
     private readonly StagingDb _db;

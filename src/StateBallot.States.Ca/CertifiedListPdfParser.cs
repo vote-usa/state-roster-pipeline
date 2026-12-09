@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using StateBallot.Core;
+using StateBallot.Core.Extraction;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
@@ -25,7 +27,38 @@ public sealed class CertifiedListPdfParser
     /// <summary>Extracts candidate rows; election fields and source URL are stamped by the caller.</summary>
     public static List<CandidateRow> Parse(byte[] pdfBytes, string sourceUrl, CaSelectors selectors)
     {
-        var candidates = new List<CandidateRow>();
+        var candidates = Entries(pdfBytes, selectors)
+            .Select(e => ToCandidateRow(e.Candidate, e.Office, sourceUrl, selectors))
+            .ToList();
+
+        ScrapeGuard.RequireAny(candidates, () =>
+            $"No candidates parsed from certified list PDF at {sourceUrl} " +
+            $"(candidate pattern '{selectors.CertListCandidateLine}'). The PDF layout may have changed.");
+
+        return candidates;
+    }
+
+    /// <summary>
+    /// The list as a table, one row per candidate entry. The PDF has no column headers, so the
+    /// columns are named after what each printed line is. "Candidate" is the name as printed,
+    /// incumbent asterisk included.
+    /// </summary>
+    public static RawTable ReadTable(byte[] pdfBytes, CaSelectors selectors) =>
+        RawTable.FromCells(
+            null,
+            ["Page", "Office", "Candidate", "Party", "Ballot Designation"],
+            Entries(pdfBytes, selectors).Select(e => (IReadOnlyList<string?>)
+            [
+                e.Page.ToString(CultureInfo.InvariantCulture),
+                e.Office,
+                e.Candidate.Value[..e.Candidate.Groups["party"].Index].TrimEnd(),
+                e.Candidate.Groups["party"].Value,
+                e.Designation,
+            ]));
+
+    /// <summary>Each candidate line with the office heading above it and the designation line below it.</summary>
+    private static IEnumerable<(int Page, string Office, Match Candidate, string? Designation)> Entries(byte[] pdfBytes, CaSelectors selectors)
+    {
         using var pdf = PdfDocument.Open(pdfBytes);
 
         foreach (var page in pdf.GetPages())
@@ -42,24 +75,24 @@ public sealed class CertifiedListPdfParser
                 continue;
 
             string? office = null;
-            var expectDesignation = false;
+            (string Office, Match Candidate)? pending = null;
             foreach (var line in lines)
             {
                 if (selectors.CertListSkipLine.IsMatch(line) || selectors.CertListElectionLine.IsMatch(line))
                     continue;
 
-                if (expectDesignation)
+                if (pending is { } entry)
                 {
-                    // Ballot designation line ("Mathematician", "No Ballot Designation", ...); not part of the schema.
-                    expectDesignation = false;
+                    // Ballot designation line ("Mathematician", "No Ballot Designation", ...).
+                    yield return (page.Number, entry.Office, entry.Candidate, line);
+                    pending = null;
                     continue;
                 }
 
                 var match = selectors.CertListCandidateLine.Match(line);
                 if (match.Success && office is not null)
                 {
-                    candidates.Add(ToCandidateRow(match, office, sourceUrl, selectors));
-                    expectDesignation = true;
+                    pending = (office, match);
                 }
                 else
                 {
@@ -68,13 +101,10 @@ public sealed class CertifiedListPdfParser
                     office = line;
                 }
             }
+
+            if (pending is { } last)
+                yield return (page.Number, last.Office, last.Candidate, null);
         }
-
-        ScrapeGuard.RequireAny(candidates, () =>
-            $"No candidates parsed from certified list PDF at {sourceUrl} " +
-            $"(candidate pattern '{selectors.CertListCandidateLine}'). The PDF layout may have changed.");
-
-        return candidates;
     }
 
     internal static CandidateRow ToCandidateRow(Match match, string office, string sourceUrl, CaSelectors selectors)

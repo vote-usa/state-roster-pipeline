@@ -22,19 +22,9 @@ public static class CollectorDiscovery
 
         foreach (var assembly in assemblies ?? AppDomain.CurrentDomain.GetAssemblies())
         {
-            Type[] types;
-            try
+            foreach (var type in LoadableTypes(assembly))
             {
-                types = assembly.GetTypes();
-            }
-            catch (ReflectionTypeLoadException ex)
-            {
-                types = ex.Types.Where(t => t is not null).Cast<Type>().ToArray();
-            }
-
-            foreach (var type in types)
-            {
-                if (type is null || type.IsAbstract || !typeof(IStateCollector).IsAssignableFrom(type))
+                if (type.IsAbstract || !typeof(IStateCollector).IsAssignableFrom(type))
                     continue;
 
                 var attr = type.GetCustomAttribute<StateCodeAttribute>();
@@ -63,7 +53,7 @@ public static class CollectorDiscovery
     /// project-referenced state assemblies participate in discovery without
     /// requiring a live typeof() touch at the call site.
     /// </summary>
-    private static void EnsureStateAssembliesLoaded()
+    internal static void EnsureStateAssembliesLoaded()
     {
         var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (!string.IsNullOrEmpty(AppContext.BaseDirectory))
@@ -105,6 +95,19 @@ public static class CollectorDiscovery
                     // Skip unloadable satellites.
                 }
             }
+        }
+    }
+
+    /// <summary>The assembly's types, skipping any that fail to load.</summary>
+    internal static Type[] LoadableTypes(Assembly assembly)
+    {
+        try
+        {
+            return assembly.GetTypes();
+        }
+        catch (ReflectionTypeLoadException ex)
+        {
+            return ex.Types.Where(t => t is not null).Cast<Type>().ToArray();
         }
     }
 

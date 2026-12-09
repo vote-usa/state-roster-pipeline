@@ -72,6 +72,8 @@ dotnet run --project StateBallot.Cli -- --out /tmp/ballots # alternate data root
 
 Every run has two stages. **Capture** fetches every source page for the state and year and saves each one to a file before anything parses it, under `data/raw/<xx>/<capture id>/` (or `dry-<utc stamp>/` for a dry run), with a `fetch_log.json` recording method, URL, the role and keys the collector tagged it with, request body hash, status, content type, size, and duration. Failed fetches are logged too, with no payload. The same entries go into the `Captures` and `CaptureFetches` tables. **Normalize** then builds the roster from the saved capture alone and stores it as a pass with one run per election. Each entry in the pass's `SourcesJson` lists the hashes of the payloads it came from.
 
+Each state also has an **extractor** (`XxExtractor`, beside its collector, found by `ExtractorDiscovery`) that reads a saved capture's data payloads (CSV, XLSX, HTML tables, JSON, CA's certified-list PDF) into tables exactly as the source has them, with the source's own headers and untouched cell text, one table per fetch role and worksheet or JSON path. Fetch keys such as the election or type become leading `(key)` columns. This is the input for column mapping. It reads only the capture and changes nothing about normalize. Pages a collector only scrapes for dates or links are not extracted. See `StateBallot.Core/Extraction`.
+
 `--capture-only` stops after the first stage. `--normalize <capture id>` re-runs the second stage on an existing capture and stores a new pass, which is the fast way to test a parser change. The year and the "today" used for upcoming elections come from the capture, so normalizing later gives the same result. `data/raw/` is gitignored. `--keep-raw <n>` keeps the newest n captures per state (default 3, `0` keeps all). The `CaptureFetches` rows are kept after the files are pruned.
 
 ```bash
@@ -202,7 +204,9 @@ dotnet run --project src/StateBallot.Cli -- \
    `[StateCode("XX")]` collector derived from `StateCollectorBase<XxSourceConfig>`,
    and an `IPublishSchedule`; reference it from the Cli project (`CollectorDiscovery`
    finds it via reflection - see `StateCollectorBase`'s doc comment for the
-   one-line constructor it needs).
+   one-line constructor it needs). Add a `[StateCode("XX")]` `XxExtractor : StateExtractor`
+   whose `SourceTables` lists each fetch role that holds data and how to read it,
+   e.g. `SourceTableSpec.Csv(XxCollector.CandidateListRole)`.
 3. Add `data/input/<xx>/source_links.json` with every URL the collector fetches
    (keyed by the fetch role it tags the download with) and a `home` link; then
    `--migrate` to seed it into the database
