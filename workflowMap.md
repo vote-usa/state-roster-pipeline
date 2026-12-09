@@ -118,7 +118,7 @@ It isn't a separate subsystem. It puts together the state's links, mapping files
 
 Every pass is kept, never overwritten. Each one records its capture, git commit, who ran it and payload hashes, so you can trace a row back to the exact file it came from.
 
-- **Built:** `Staging/RunChanges.cs` compares two runs of one election and lists the candidates and measures added, removed and changed, with the fields that changed. `GET /api/runs/{id}/changes` compares a run with the run before it, or with any earlier run of the election (`?against=`). The console shows it on a run's Changes tab.
+- **Built:** `Staging/RunChanges.cs` compares two runs of one election and lists the candidates and measures added, removed and changed, with the fields that changed. `GET /api/runs/{id}/changes` compares a run with the run before it, or with any earlier run of the election (`?against=`). The frontend shows it on a run's Changes tab.
 - **How rows are matched:** by `SourceCandidateId` when it is unique in both runs, otherwise by office, district, county and name, ignoring case and spacing. A source with no candidate id therefore shows a renamed candidate, or a reworded district, as one removed and one added.
 - **Not built:** a state-wide summary across elections, and alerts when a run changes (for example, a withdrawal).
 

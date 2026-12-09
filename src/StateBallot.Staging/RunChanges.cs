@@ -13,7 +13,7 @@ namespace StateBallot.Staging;
 /// </summary>
 public static class RunChanges
 {
-    /// <summary>The candidate fields that are compared, as the console names them.</summary>
+    /// <summary>The candidate fields that are compared, as the frontend names them.</summary>
     private static readonly IReadOnlyList<Field<ComparedCandidate>> CandidateFields =
     [
         new("name", c => c.Name),
