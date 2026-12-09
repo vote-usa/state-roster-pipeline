@@ -391,6 +391,35 @@ public sealed class StagingQueries
         return new Page<MeasureView>(total, rows.AsList());
     }
 
+    /// <summary>The runs of the same election stored before this one, newest first. See <see cref="LatestRunsAsync"/> for what an election is.</summary>
+    public Task<IReadOnlyList<RunView>> EarlierRunsAsync(RunView run, CancellationToken ct = default) =>
+        RunsWhereAsync(
+            """
+            r.StateCode = @StateCode AND r.ElectionDate = @ElectionDate AND r.ElectionType = @ElectionType
+            AND r.SourceElectionId = @SourceElectionId AND r.RunId < @RunId
+            """,
+            new { run.StateCode, run.ElectionDate, run.ElectionType, run.SourceElectionId, run.RunId }, ct);
+
+    /// <summary>Every candidate and measure of a run, in stored order, with the values <see cref="RunChanges"/> compares.</summary>
+    public async Task<RunChanges.RunRows> RunRowsAsync(int runId, CancellationToken ct = default)
+    {
+        await using var cn = await _db.OpenStagingAsync(ct);
+        var candidates = await cn.QueryAsync<RunChanges.ComparedCandidate>(new CommandDefinition(
+            """
+            SELECT Office, District, County, CandidateName AS Name, Party, Status, SourceCandidateId, FilingDate,
+                Email, Phone, Website, Occupation, MailingAddressLine, MailingCity, MailingZip, OcdDivisionId
+            FROM RunCandidates WHERE RunId = @RunId ORDER BY RunCandidateId
+            """,
+            new { RunId = runId }, cancellationToken: ct));
+        var measures = await cn.QueryAsync<RunChanges.ComparedMeasure>(new CommandDefinition(
+            """
+            SELECT MeasureId, Title, Summary, FullTextUrl, Jurisdiction, County, OcdDivisionId
+            FROM RunMeasures WHERE RunId = @RunId ORDER BY RunMeasureId
+            """,
+            new { RunId = runId }, cancellationToken: ct));
+        return new RunChanges.RunRows(candidates.AsList(), measures.AsList());
+    }
+
     public async Task<IReadOnlyList<CountyBallotView>> CountyBallotsAsync(int runId, CancellationToken ct = default)
     {
         await using var cn = await _db.OpenStagingAsync(ct);

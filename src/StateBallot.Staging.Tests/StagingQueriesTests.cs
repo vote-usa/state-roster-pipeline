@@ -94,6 +94,8 @@ public sealed class StagingQueriesIntegrationTests : IAsyncLifetime
                 (3, 1, 'TX', 2026, '2026-11-03', 'Special', '66734', 0, '2026-10-01 10:00:06'),
                 (4, 2, 'TX', 2026, '2026-11-03', 'GE', '53815', 3, '2026-10-03 09:00:01');
             INSERT INTO RunCandidates (RunId, StateCode, ElectionDate, Office, CandidateName, Party) VALUES
+                (1, 'TX', '2026-11-03', 'Governor', 'Ann Able', 'R'),
+                (1, 'TX', '2026-11-03', 'Governor', 'Bo_b Baker', 'R'),
                 (4, 'TX', '2026-11-03', 'Governor', 'Ann Able', 'R'),
                 (4, 'TX', '2026-11-03', 'Governor', 'Bo_b Baker', 'D'),
                 (4, 'TX', '2026-11-03', 'Land Commissioner', 'Cy Cole', 'D');
@@ -103,6 +105,8 @@ public sealed class StagingQueriesIntegrationTests : IAsyncLifetime
                 (1, 4, 'Governor', 'Ann Able'), (1, 4, 'County Judge', 'Dee Diaz'), (2, 4, 'Governor', 'Ann Able');
             INSERT INTO RunCountyBallotMeasures (RunCountyBallotId, RunId, MeasureId, Title, Jurisdiction) VALUES
                 (2, 4, 'Prop A', 'Transit bond', 'City of Austin');
+            INSERT INTO RunMeasures (RunId, StateCode, ElectionDate, MeasureId, Title, Jurisdiction) VALUES
+                (1, 'TX', '2026-11-03', 'Prop 1', 'Water fund', 'State of Texas');
             """);
     }
 
@@ -188,5 +192,22 @@ public sealed class StagingQueriesIntegrationTests : IAsyncLifetime
         // An underscore is a LIKE wildcard unless escaped. It must only match itself.
         var underscore = await _queries.CandidatesAsync(4, "o_b", offset: 0, limit: 10);
         Assert.Equal(new[] { "Bo_b Baker" }, underscore.Rows.Select(c => c.Name).ToArray());
+    }
+
+    [Fact]
+    public async Task Changes_CompareARunWithTheEarlierRunsOfItsElection()
+    {
+        var run = (await _queries.RunAsync(4))!;
+        Assert.Equal(new[] { 1 }, (await _queries.EarlierRunsAsync(run)).Select(r => r.RunId).ToArray());
+        // Run 3 shares the date and type but is another special election.
+        Assert.Empty(await _queries.EarlierRunsAsync((await _queries.RunAsync(3))!));
+
+        var then = await _queries.RunRowsAsync(1);
+        var now = await _queries.RunRowsAsync(4);
+        var candidates = RunChanges.Candidates(then.Candidates, now.Candidates);
+        Assert.Equal(["Cy Cole"], candidates.Added.Select(c => c.Name));
+        Assert.Equal([new RunChanges.FieldChange("party", "R", "D")], Assert.Single(candidates.Changed).Fields);
+        Assert.Equal(1, candidates.Unchanged);
+        Assert.Equal("Prop 1", Assert.Single(RunChanges.Measures(then.Measures, now.Measures).Removed).MeasureId);
     }
 }
