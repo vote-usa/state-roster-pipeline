@@ -154,7 +154,33 @@ api.MapGet("/runs/{id:int}/candidates", (int id, string? q, string? county, int?
 api.MapGet("/runs/{id:int}/measures", (int id, string? county, int? offset, int? limit, CancellationToken ct) =>
     queries.MeasuresAsync(id, Math.Max(0, offset ?? 0), Math.Clamp(limit ?? 100, 1, 500), county, ct));
 
-api.MapGet("/runs/{id:int}/county-ballots", (int id, CancellationToken ct) => queries.CountyBallotsAsync(id, ct));
+// What changed since an earlier run of the same election: the run just before it unless `against` names
+// one. The earlier runs are listed for picking another. The first run of an election has nothing to compare with.
+api.MapGet("/runs/{id:int}/changes", async (int id, int? against, CancellationToken ct) =>
+{
+    if (await queries.RunAsync(id, ct) is not { } run)
+        return Results.NotFound(new { error = $"No run {id}." });
+
+    var earlier = await queries.EarlierRunsAsync(run, ct);
+    var before = against is null ? earlier.FirstOrDefault() : earlier.FirstOrDefault(r => r.RunId == against);
+    if (against is not null && before is null)
+        return Results.BadRequest(new { error = $"Run {against} is not an earlier run of this election." });
+    if (before is null)
+        return Results.Ok(new { run, against = before, earlier, candidates = (object?)null, measures = (object?)null });
+
+    var now = await queries.RunRowsAsync(run.RunId, ct);
+    var then = await queries.RunRowsAsync(before.RunId, ct);
+    return Results.Ok(new
+    {
+        run,
+        against = before,
+        earlier,
+        candidates = RunChanges.Candidates(then.Candidates, now.Candidates),
+        measures = RunChanges.Measures(then.Measures, now.Measures),
+    });
+});
+
+api.MapGet("/runs/{id:int}/county-ballots",(int id, CancellationToken ct) => queries.CountyBallotsAsync(id, ct));
 
 api.MapGet("/activity", async (CancellationToken ct) =>
 {

@@ -114,9 +114,13 @@ It isn't a separate subsystem. It puts together the state's links, mapping files
 - The tables already have columns for matching to VoteUSA: `Runs.ElectionKey`, `RunCandidates.OfficeKey` / `PoliticianKey` / `*ResolveStatus` / `ResolveReason`. **Nothing fills them yet.**
 - `db/README.md` lists the target keys (`ElectionKey = {ST}{yyyyMMdd}{type}{party}`, `PoliticianKey = {ST}{Last}{First}…`). The `SourceCandidateId` and `SourceOfficeId` fields on rows were added so these matches can be made reliably.
 
-### View Data History Log: 🟡 foundation only
+### View Data History Log: ✅ changes between runs
 
-Every pass is kept, never overwritten. Each one records its capture, git commit, who ran it and payload hashes, so you can trace a row back to the exact file it came from. What's missing is a **diff between passes** ("3 candidates added, 1 withdrawn since last week"). `RunCandidates.Status` (e.g. "Withdrawn - 02/19/2026") will matter here.
+Every pass is kept, never overwritten. Each one records its capture, git commit, who ran it and payload hashes, so you can trace a row back to the exact file it came from.
+
+- **Built:** `Staging/RunChanges.cs` compares two runs of one election and lists the candidates and measures added, removed and changed, with the fields that changed. `GET /api/runs/{id}/changes` compares a run with the run before it, or with any earlier run of the election (`?against=`). The console shows it on a run's Changes tab.
+- **How rows are matched:** by `SourceCandidateId` when it is unique in both runs, otherwise by office, district, county and name, ignoring case and spacing. A source with no candidate id therefore shows a renamed candidate, or a reworded district, as one removed and one added.
+- **Not built:** a state-wide summary across elections, and alerts when a run changes (for example, a withdrawal).
 
 ### Data Approval: ⬜ not started
 
@@ -141,7 +145,7 @@ The only related piece is the `vote.Security` table, which has users scoped to a
 | Header Mapping Config | 🟡 simple fields | `candidate_field_map.json`, `CandidateFieldMapper.cs`, `XxCandidateMapper.cs` |
 | Data Normalization | ✅ | `Core/Models.cs`, `XxCollector.Normalize`, Core helpers, `RunWriter.cs` |
 | Match / Dedup | ⬜ | empty resolution columns in `Runs` / `RunCandidates` |
-| History Log | 🟡 | append-only passes + payload hashes |
+| History Log | ✅ | append-only passes + payload hashes, `RunChanges.cs`, `/api/runs/{id}/changes` |
 | Approval | ⬜ | none |
 | Exporting | 🟡 files only | `ResultWriter.cs`, publish workflow |
 
