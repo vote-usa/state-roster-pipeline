@@ -1,4 +1,5 @@
 using Dapper;
+using MySqlConnector;
 
 namespace StateBallot.Staging;
 
@@ -14,7 +15,7 @@ public sealed class JobStore
 
     private const string Columns =
         """
-        JobId, StateCode, Year, Kind, NormalizeCaptureId, DATE_FORMAT(ElectionFilter, '%Y-%m-%d') AS ElectionFilter,
+        JobId, StateCode, Year, Kind, NormalizeCaptureId, MappingGroupId, DATE_FORMAT(ElectionFilter, '%Y-%m-%d') AS ElectionFilter,
         Status, RequestedBy,
         DATE_FORMAT(RequestedAt, '%Y-%m-%dT%H:%i:%sZ') AS RequestedAt,
         DATE_FORMAT(StartedAt, '%Y-%m-%dT%H:%i:%sZ') AS StartedAt,
@@ -27,7 +28,8 @@ public sealed class JobStore
     public JobStore(StagingDb db) => _db = db;
 
     public sealed record NewJob(
-        string StateCode, int Year, string Kind, int? NormalizeCaptureId, string? ElectionFilter, string RequestedBy);
+        string StateCode, int Year, string Kind, int? NormalizeCaptureId, string? ElectionFilter, string RequestedBy,
+        int? MappingGroupId = null, IReadOnlyList<int>? ElectionIds = null);
 
     public sealed class JobView
     {
@@ -36,6 +38,7 @@ public sealed class JobStore
         public int Year { get; init; }
         public string Kind { get; init; } = "";
         public int? NormalizeCaptureId { get; init; }
+        public int? MappingGroupId { get; init; }
         public string? ElectionFilter { get; init; }
         public string Status { get; init; } = "";
         public string RequestedBy { get; init; } = "";
@@ -45,27 +48,37 @@ public sealed class JobStore
         public int? CaptureId { get; init; }
         public int? PassId { get; init; }
         public string? ErrorText { get; init; }
+
+        /// <summary>The recorded elections a normalize job is limited to. Empty means every election.</summary>
+        public IReadOnlyList<int> ElectionIds { get; set; } = [];
     }
 
     public async Task<int> EnqueueAsync(NewJob job, CancellationToken ct = default)
     {
         await using var cn = await _db.OpenStagingAsync(ct);
-        return await cn.ExecuteScalarAsync<int>(new CommandDefinition(
+        await using var tx = await cn.BeginTransactionAsync(ct);
+        var jobId = await cn.ExecuteScalarAsync<int>(new CommandDefinition(
             """
-            INSERT INTO Jobs (StateCode, Year, Kind, NormalizeCaptureId, ElectionFilter, Status, RequestedBy, RequestedAt)
-            VALUES (@StateCode, @Year, @Kind, @NormalizeCaptureId, @ElectionFilter, 'queued', @RequestedBy, UTC_TIMESTAMP());
+            INSERT INTO Jobs (StateCode, Year, Kind, NormalizeCaptureId, MappingGroupId, ElectionFilter, Status, RequestedBy, RequestedAt)
+            VALUES (@StateCode, @Year, @Kind, @NormalizeCaptureId, @MappingGroupId, @ElectionFilter, 'queued', @RequestedBy, UTC_TIMESTAMP());
             SELECT LAST_INSERT_ID();
             """,
-            job, cancellationToken: ct));
+            job, tx, cancellationToken: ct));
+        await cn.ExecuteAsync(new CommandDefinition(
+            "INSERT INTO JobElections (JobId, ElectionId) VALUES (@JobId, @ElectionId)",
+            (job.ElectionIds ?? []).Distinct().Select(id => new { JobId = jobId, ElectionId = id }), tx, cancellationToken: ct));
+        await tx.CommitAsync(ct);
+        return jobId;
     }
 
     /// <summary>The state's queued or running job, if it has one.</summary>
     public async Task<JobView?> ActiveForStateAsync(string stateCode, CancellationToken ct = default)
     {
         await using var cn = await _db.OpenStagingAsync(ct);
-        return await cn.QueryFirstOrDefaultAsync<JobView>(new CommandDefinition(
+        var job = await cn.QueryFirstOrDefaultAsync<JobView>(new CommandDefinition(
             $"SELECT {Columns} FROM Jobs WHERE StateCode = @StateCode AND Status IN ('queued', 'running') ORDER BY JobId",
             new { StateCode = stateCode }, cancellationToken: ct));
+        return (await FillElectionsAsync(cn, null, [job], ct))[0];
     }
 
     /// <summary>Marks the oldest queued job running and returns it, or null when nothing is queued.</summary>
@@ -84,6 +97,7 @@ public sealed class JobStore
             new { JobId = jobId }, transaction: tx, cancellationToken: ct));
         var job = await cn.QuerySingleAsync<JobView>(new CommandDefinition(
             $"SELECT {Columns} FROM Jobs WHERE JobId = @JobId", new { JobId = jobId }, transaction: tx, cancellationToken: ct));
+        await FillElectionsAsync(cn, tx, [job], ct);
         await tx.CommitAsync(ct);
         return job;
     }
@@ -145,14 +159,31 @@ public sealed class JobStore
     public async Task<JobView?> GetAsync(int jobId, CancellationToken ct = default)
     {
         await using var cn = await _db.OpenStagingAsync(ct);
-        return await cn.QuerySingleOrDefaultAsync<JobView>(new CommandDefinition(
+        var job = await cn.QuerySingleOrDefaultAsync<JobView>(new CommandDefinition(
             $"SELECT {Columns} FROM Jobs WHERE JobId = @JobId", new { JobId = jobId }, cancellationToken: ct));
+        return (await FillElectionsAsync(cn, null, [job], ct))[0];
     }
 
     public async Task<IReadOnlyList<JobView>> RecentAsync(int limit, CancellationToken ct = default)
     {
         await using var cn = await _db.OpenStagingAsync(ct);
-        return (await cn.QueryAsync<JobView>(new CommandDefinition(
+        var jobs = (await cn.QueryAsync<JobView>(new CommandDefinition(
             $"SELECT {Columns} FROM Jobs ORDER BY JobId DESC LIMIT @Limit", new { Limit = limit }, cancellationToken: ct))).AsList();
+        return (await FillElectionsAsync(cn, null, jobs, ct))!;
+    }
+
+    private static async Task<IReadOnlyList<JobView?>> FillElectionsAsync(
+        MySqlConnection cn, MySqlTransaction? tx, IReadOnlyList<JobView?> jobs, CancellationToken ct)
+    {
+        var ids = jobs.OfType<JobView>().Select(j => j.JobId).ToArray();
+        if (ids.Length == 0)
+            return jobs;
+        var chosen = (await cn.QueryAsync<(int JobId, int ElectionId)>(new CommandDefinition(
+                "SELECT JobId, ElectionId FROM JobElections WHERE JobId IN @Ids ORDER BY ElectionId",
+                new { Ids = ids }, tx, cancellationToken: ct)))
+            .ToLookup(x => x.JobId, x => x.ElectionId);
+        foreach (var job in jobs.OfType<JobView>())
+            job.ElectionIds = chosen[job.JobId].ToList();
+        return jobs;
     }
 }

@@ -26,6 +26,19 @@ public class RulesetStepsTests
     }
 
     [Fact]
+    public void RulesetsThatRun_AreTheRulesetAndEveryRulesetLinkingToIt_AtAnyDepth()
+    {
+        var saved = Saved(
+            (1, "Tidy", [Step("trim")]),
+            (2, "Tidy and shout", [Link(1), Step("upper")]),
+            (3, "Wraps 2", [Link(2)]),
+            (4, "Unrelated", [Step("lower")]));
+
+        Assert.Equal([1, 2, 3], RulesetSteps.RulesetsThatRun(1, saved.Values).Order());
+        Assert.Equal([4], RulesetSteps.RulesetsThatRun(4, saved.Values));
+    }
+
+    [Fact]
     public void EvaluateSamples_EvaluatesEachSampleAlone_InOrder()
     {
         var results = RulesetSteps.EvaluateSamples(new MappingEvaluator(),

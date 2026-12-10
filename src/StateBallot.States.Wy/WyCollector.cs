@@ -29,11 +29,17 @@ public sealed class WyCollector(int year, string stateDataDir, string? inputData
             await fetcher.GetStringAsync(Config.CandidateListUrl(Year, type), FetchTag.Of(CandidateListRole, ("type", type)));
     }
 
+    protected override List<Election> DiscoverElectionsCore(CaptureReader capture) => ParseElections(capture);
+
+    private List<Election> ParseElections(CaptureReader capture) => SeriesKeys.Stamp(
+        new ElectionDateScraper(Config, DateFormats).Parse(capture.Require(ElectionDateScraper.Role).Text(), Year),
+        e => "wy:" + SeriesKeys.From(e.ElectionType));
+
     protected override CollectResult NormalizeCore(CaptureReader capture)
     {
         Console.WriteLine($"Normalizing Wyoming capture {capture.CaptureId} for {Year}...");
 
-        var elections = new ElectionDateScraper(Config, DateFormats).Parse(capture.Require(ElectionDateScraper.Role).Text(), Year);
+        var elections = ParseElections(capture);
         Console.WriteLine($"  Elections found: {elections.Count}");
         RowHelpers.StampState(elections, StateCode);
 

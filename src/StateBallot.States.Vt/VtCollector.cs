@@ -34,15 +34,22 @@ public sealed class VtCollector(int year, string stateDataDir, string? inputData
                 Config.CandidateListUrl(Year, election.ElectionType), FetchTag.Of(CandidateListRole, ("type", election.ElectionType)));
     }
 
-    protected override CollectResult NormalizeCore(CaptureReader capture)
-    {
-        Console.WriteLine($"Normalizing Vermont capture {capture.CaptureId} for {Year}...");
+    protected override List<Election> DiscoverElectionsCore(CaptureReader capture) => ParseElections(capture);
 
+    private List<Election> ParseElections(CaptureReader capture)
+    {
         var found = new VtElectionDateScraper(Config, DateFormats).TryParse(capture.Require(VtElectionDateScraper.Role).Text(), Year)
             ?? throw new InvalidOperationException(
                 $"{Config.CandidatesPageUrl} doesn't currently show {Year}'s election dates (it's an evergreen " +
                 "page that only ever reflects the current cycle). Back-filling a past year's dates isn't supported by this source.");
-        List<Election> elections = [found.Primary, found.General];
+        return SeriesKeys.Stamp([found.Primary, found.General], e => "vt:" + SeriesKeys.From(e.ElectionType));
+    }
+
+    protected override CollectResult NormalizeCore(CaptureReader capture)
+    {
+        Console.WriteLine($"Normalizing Vermont capture {capture.CaptureId} for {Year}...");
+
+        var elections = ParseElections(capture);
         Console.WriteLine($"  Elections found: {elections.Count}");
         RowHelpers.StampState(elections, StateCode);
 

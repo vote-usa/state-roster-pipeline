@@ -32,6 +32,17 @@ public static class RulesetApi
             }
         });
 
+        // Runs whose mapping version ran this ruleset, directly or through rulesets linking to it.
+        api.MapGet("/rulesets/{id:int}/runs", async (int id, int? limit, RulesetStore store, StagingQueries queries, CancellationToken ct) =>
+        {
+            if (limit is < 1)
+                return Refuse("Limit must be at least 1.");
+            var rulesets = await store.ByIdAsync(ct);
+            if (!rulesets.ContainsKey(id))
+                return NoRuleset(id);
+            return Results.Ok(await queries.RunsUsingRulesetsAsync(RulesetSteps.RulesetsThatRun(id, rulesets.Values), limit ?? 20, ct));
+        });
+
         api.MapGet("/rulesets/{id:int}", async (int id, RulesetStore store, CancellationToken ct) =>
             await store.GetAsync(id, ct) is { } ruleset ? Results.Ok(ruleset) : NoRuleset(id));
 

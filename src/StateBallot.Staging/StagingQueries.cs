@@ -33,7 +33,7 @@ public sealed class StagingQueries
         """
         r.RunId, r.PassId, r.StateCode, DATE_FORMAT(r.ElectionDate, '%Y-%m-%d') AS ElectionDate,
         r.ElectionType, r.ElectionName, r.SourceElectionId, r.IsPending,
-        r.CandidateCount, r.MeasureCount, r.CountyBallotCount,
+        r.CandidateCount, r.MeasureCount, r.CountyBallotCount, r.MappingGroupId, r.MappingVersionId, r.ElectionId,
         DATE_FORMAT(r.CreatedAt, '%Y-%m-%dT%H:%i:%sZ') AS CreatedAt
         """;
 
@@ -99,6 +99,9 @@ public sealed class StagingQueries
     public sealed class PassView
     {
         public int PassId { get; init; }
+
+        /// <summary>The recorded elections the pass was limited to. Empty means every election.</summary>
+        public IReadOnlyList<int> ElectionIds { get; set; } = [];
         public int? CaptureId { get; init; }
         public string StateCode { get; init; } = "";
         public int Year { get; init; }
@@ -182,6 +185,11 @@ public sealed class StagingQueries
         public int CandidateCount { get; init; }
         public int MeasureCount { get; init; }
         public int CountyBallotCount { get; init; }
+        public int? MappingGroupId { get; init; }
+        public int? MappingVersionId { get; init; }
+
+        /// <summary>The recorded election, when the collector discovered it.</summary>
+        public int? ElectionId { get; init; }
         public string CreatedAt { get; init; } = "";
 
         /// <summary>Runs stored for the same election. Only filled by <see cref="LatestRunsAsync"/>.</summary>
@@ -441,15 +449,45 @@ public sealed class StagingQueries
     private async Task<IReadOnlyList<PassView>> PassesWhereAsync(string columns, string where, object? args, CancellationToken ct)
     {
         await using var cn = await _db.OpenStagingAsync(ct);
-        return (await cn.QueryAsync<PassView>(new CommandDefinition(
+        var passes = (await cn.QueryAsync<PassView>(new CommandDefinition(
             $"SELECT {columns} FROM CollectionPasses WHERE {where}", args, cancellationToken: ct))).AsList();
+        if (passes.Count == 0)
+            return passes;
+        var chosen = (await cn.QueryAsync<(int PassId, int ElectionId)>(new CommandDefinition(
+                "SELECT PassId, ElectionId FROM PassElections WHERE PassId IN @Ids ORDER BY ElectionId",
+                new { Ids = passes.Select(p => p.PassId).ToArray() }, cancellationToken: ct)))
+            .ToLookup(x => x.PassId, x => x.ElectionId);
+        foreach (var pass in passes)
+            pass.ElectionIds = chosen[pass.PassId].ToList();
+        return passes;
     }
+
+    /// <summary>
+    /// Runs built with a mapping version that references any of the rulesets, at a target column
+    /// or on an input, newest first.
+    /// </summary>
+    public Task<IReadOnlyList<RunView>> RunsUsingRulesetsAsync(IEnumerable<int> rulesetIds, int limit, CancellationToken ct = default) =>
+        RunsWhereAsync(
+            """
+            r.MappingVersionId IN (
+                SELECT t.MappingVersionId FROM TargetMappings t
+                WHERE (EXISTS (SELECT 1 FROM TargetMappingRulesets tr WHERE tr.TargetMappingId = t.TargetMappingId AND tr.RulesetId IN @Ids)
+                    OR EXISTS (SELECT 1 FROM MappingInputs i JOIN MappingInputRulesets ir ON ir.MappingInputId = i.MappingInputId
+                               WHERE i.TargetMappingId = t.TargetMappingId AND ir.RulesetId IN @Ids)))
+            """,
+            new { Ids = rulesetIds.DefaultIfEmpty(-1).ToArray() }, ct, limit);
 
     private async Task<IReadOnlyList<RunView>> RunsWhereAsync(string where, object? args, CancellationToken ct)
     {
+        return await RunsWhereAsync(where, args, ct, null);
+    }
+
+    private async Task<IReadOnlyList<RunView>> RunsWhereAsync(string where, object? args, CancellationToken ct, int? limit)
+    {
         await using var cn = await _db.OpenStagingAsync(ct);
+        var top = limit is { } n ? $" LIMIT {n}" : "";
         return (await cn.QueryAsync<RunView>(new CommandDefinition(
-            $"SELECT {RunColumns} FROM Runs r WHERE {where} ORDER BY r.RunId DESC", args, cancellationToken: ct))).AsList();
+            $"SELECT {RunColumns} FROM Runs r WHERE {where} ORDER BY r.RunId DESC{top}", args, cancellationToken: ct))).AsList();
     }
 
     // The same test CollectorRunner makes before it will normalize a capture.

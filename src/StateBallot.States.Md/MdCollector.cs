@@ -30,11 +30,17 @@ public sealed class MdCollector(int year, string stateDataDir, string? inputData
             await fetcher.GetStringAsync(Config.StatewideCandidateListUrl(Year, type), FetchTag.Of(CandidateListRole, ("type", type)));
     }
 
+    protected override List<Election> DiscoverElectionsCore(CaptureReader capture) => ParseElections(capture);
+
+    private List<Election> ParseElections(CaptureReader capture) => SeriesKeys.Stamp(
+        new ElectionDayScraper(Config, DateFormats).Parse(capture.Require(ElectionDayScraper.Role).Text(), Year),
+        e => "md:" + SeriesKeys.From(e.ElectionType));
+
     protected override CollectResult NormalizeCore(CaptureReader capture)
     {
         Console.WriteLine($"Normalizing Maryland capture {capture.CaptureId} for {Year}...");
 
-        var elections = new ElectionDayScraper(Config, DateFormats).Parse(capture.Require(ElectionDayScraper.Role).Text(), Year);
+        var elections = ParseElections(capture);
         Console.WriteLine($"  Election day entries found: {elections.Count}");
         RowHelpers.StampState(elections, StateCode);
 

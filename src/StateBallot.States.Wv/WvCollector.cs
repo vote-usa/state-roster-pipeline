@@ -34,7 +34,26 @@ public sealed class WvCollector : IStateCollector
         await new WvCandidateClient(_config).CaptureAllAsync(fetcher, _year);
     }
 
-    public CollectResult Normalize(CaptureReader capture)
+    public IReadOnlyList<Election> DiscoverElections(CaptureReader capture) =>
+        ElectionDiscovery.Complete(ElectionsOf(ParseCandidates(capture)), StateCode);
+
+    private static List<WestVirginiaCandidate> ParseCandidates(CaptureReader capture) =>
+        capture.All(WvCandidateClient.PageRole)
+            .SelectMany(page => WvCandidateClient.ParsePage(page.Text()))
+            .ToList();
+
+    // WV has no election catalog; each candidate carries its election's fields.
+    private List<Election> ElectionsOf(IEnumerable<WestVirginiaCandidate> candidates) => SeriesKeys.Stamp(
+        candidates
+            .GroupBy(c => c.ElectionId)
+            .Select(g => WvCandidateMapper.ToElection(g.First(), _dateFormats))
+            .OrderBy(e => e.ElectionDate)
+            .ThenBy(e => e.ElectionId, StringComparer.Ordinal),
+        e => "wv:" + SeriesKeys.From(WvCandidateMapper.SeriesName(e.Name)));
+
+    public CollectResult Normalize(CaptureReader capture) => Normalize(capture, null);
+
+    public CollectResult Normalize(CaptureReader capture, ICandidateRowMapper? candidates)
     {
         Console.WriteLine($"Normalizing West Virginia capture {capture.CaptureId} for {_year}...");
 
@@ -42,9 +61,7 @@ public sealed class WvCollector : IStateCollector
         // granularity (no "upcoming only" option), unlike WA/TX's dropdown/catalog
         // sources - so, same as those states' whole-year back-fill mode, every
         // election the API returns for the year is taken as-is.
-        var rawCandidates = capture.All(WvCandidateClient.PageRole)
-            .SelectMany(page => WvCandidateClient.ParsePage(page.Text()))
-            .ToList();
+        var rawCandidates = ParseCandidates(capture);
         Console.WriteLine($"  Candidates returned for {_year}: {rawCandidates.Count}");
 
         if (rawCandidates.Count == 0)
@@ -55,12 +72,7 @@ public sealed class WvCollector : IStateCollector
         var deduped = Deduplicator.RemoveDuplicates(rawCandidates, WvCandidateMapper.DeduplicationKey);
         Console.WriteLine($"  After deduplication: {deduped.Count}");
 
-        var elections = deduped
-            .GroupBy(c => c.ElectionId)
-            .Select(g => WvCandidateMapper.ToElection(g.First(), _dateFormats))
-            .OrderBy(e => e.ElectionDate)
-            .ThenBy(e => e.ElectionId, StringComparer.Ordinal)
-            .ToList();
+        var elections = ElectionsOf(deduped);
 
         var result = new CollectResult();
         result.Elections.AddRange(elections);
@@ -69,7 +81,11 @@ public sealed class WvCollector : IStateCollector
         foreach (var candidate in deduped)
         {
             var election = electionsById[candidate.ElectionId.ToString(CultureInfo.InvariantCulture)];
-            result.Candidates.Add(WvCandidateMapper.ToCandidateRow(candidate, election, _config.CandidatesUrl));
+            var row = candidates?.Maps(election) != true
+                ? WvCandidateMapper.ToCandidateRow(candidate, election, _config.CandidatesUrl)
+                : candidates.Map(new CandidateSource(election, RecordFlattener.Flatten(candidate), _config.CandidatesUrl));
+            if (row is not null)
+                result.Candidates.Add(row);
         }
 
         CollectResultSorter.Sort(result);

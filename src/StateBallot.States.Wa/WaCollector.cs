@@ -66,7 +66,17 @@ public sealed class WaCollector : IStateCollector
         await new CountyDirectoryScraper(_config, _selectors).CaptureAsync(fetcher);
     }
 
-    public CollectResult Normalize(CaptureReader capture)
+    /// <summary>Every election in the year's VoteWA dropdown, past ones included. The series key comes from the name.</summary>
+    public IReadOnlyList<Election> DiscoverElections(CaptureReader capture)
+    {
+        var (allElections, _) = new ElectionListScraper(_config, _dateFormats, _selectors).Parse(capture.Require(ElectionListScraper.Role).Text());
+        var elections = SeriesKeys.Stamp(allElections.Where(e => e.ElectionDate.Year == _year), e => "wa:" + SeriesKeys.From(e.Name));
+        return ElectionDiscovery.Complete(elections, StateCode);
+    }
+
+    public CollectResult Normalize(CaptureReader capture) => Normalize(capture, null);
+
+    public CollectResult Normalize(CaptureReader capture, ICandidateRowMapper? candidates)
     {
         Console.WriteLine($"Normalizing Washington capture {capture.CaptureId} for {_year}...");
 
@@ -119,7 +129,7 @@ public sealed class WaCollector : IStateCollector
                 var countyGuide = VoterGuideClient.ParseGuide(
                     capture.Require(VoterGuideClient.CountyGuideRole, ("election", election.ElectionId), ("county", code)).Text(),
                     _config.VoterGuideUrl(election.ElectionId, code));
-                var ballot = BuildCountyBallot(election, countyName, code, countyGuide);
+                var ballot = BuildCountyBallot(election, countyName, code, countyGuide, candidates);
                 if (ballot.Candidates.Count > 0 || ballot.Measures.Count > 0)
                     result.CountyBallots.Add(ballot);
 
@@ -149,9 +159,8 @@ public sealed class WaCollector : IStateCollector
                     else
                     {
                         foreach (var candidate in race.Candidates.Where(c => !string.IsNullOrWhiteSpace(c.BallotName)))
-                            result.Candidates.Add(WaMapper.ToCandidateRow(
-                                StateCode, election, category, race, candidate, county,
-                                _config.VoterGuideUrl(election.ElectionId), _selectors, isStatewideRace));
+                            if (ToCandidateRow(candidates, election, category, race, candidate, county, isStatewideRace) is { } row)
+                                result.Candidates.Add(row);
                     }
                 }
             }
@@ -194,7 +203,18 @@ public sealed class WaCollector : IStateCollector
         return result;
     }
 
-    private CountyBallot BuildCountyBallot(Election election, string countyName, string countyCode, GuideResponse guide)
+    private CandidateRow? ToCandidateRow(
+        ICandidateRowMapper? mapper, Election election, GuideCategory category, GuideRace race, GuideCandidate candidate,
+        string? county, bool isStatewide)
+    {
+        var url = _config.VoterGuideUrl(election.ElectionId);
+        return mapper?.Maps(election) != true
+            ? WaMapper.ToCandidateRow(StateCode, election, category, race, candidate, county, url, _selectors, isStatewide)
+            : mapper.Map(new CandidateSource(election, WaMapper.SourceFields(category, race, candidate), url, county));
+    }
+
+    private CountyBallot BuildCountyBallot(
+        Election election, string countyName, string countyCode, GuideResponse guide, ICandidateRowMapper? candidates)
     {
         var ballot = new CountyBallot
         {
@@ -216,9 +236,8 @@ public sealed class WaCollector : IStateCollector
                         StateCode, election, race, countyName, _config.VoterGuideUrl(election.ElectionId)));
                 else
                     foreach (var candidate in race.Candidates.Where(c => !string.IsNullOrWhiteSpace(c.BallotName)))
-                        ballot.Candidates.Add(WaMapper.ToCandidateRow(
-                            StateCode, election, category, race, candidate, countyName,
-                            _config.VoterGuideUrl(election.ElectionId), _selectors, isStatewideCategory));
+                        if (ToCandidateRow(candidates, election, category, race, candidate, countyName, isStatewideCategory) is { } row)
+                            ballot.Candidates.Add(row);
             }
         }
 
