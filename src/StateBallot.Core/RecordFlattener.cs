@@ -12,17 +12,17 @@ public static class RecordFlattener
     {
         var row = new Dictionary<string, string>(StringComparer.Ordinal);
         using var doc = JsonSerializer.SerializeToDocument(record);
-        Walk(doc.RootElement, "", row);
+        AddFields(doc.RootElement, "", row);
         return row;
     }
 
-    private static void Walk(JsonElement element, string prefix, Dictionary<string, string> into)
+    private static void AddFields(JsonElement element, string prefix, Dictionary<string, string> into)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
                 foreach (var property in element.EnumerateObject())
-                    Walk(property.Value, prefix.Length == 0 ? property.Name : $"{prefix}.{property.Name}", into);
+                    AddFields(property.Value, prefix.Length == 0 ? property.Name : $"{prefix}.{property.Name}", into);
                 break;
             case JsonValueKind.Array:
                 into[prefix] = element.GetRawText();

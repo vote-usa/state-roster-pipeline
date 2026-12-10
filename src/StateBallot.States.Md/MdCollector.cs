@@ -32,9 +32,9 @@ public sealed class MdCollector(int year, string stateDataDir, string? inputData
 
     protected override List<Election> DiscoverElectionsCore(CaptureReader capture) => ParseElections(capture);
 
-    private List<Election> ParseElections(CaptureReader capture) => SeriesKeys.Stamp(
+    private List<Election> ParseElections(CaptureReader capture) => SeriesKeys.AssignTo(
         new ElectionDayScraper(Config, DateFormats).Parse(capture.Require(ElectionDayScraper.Role).Text(), Year),
-        e => "md:" + SeriesKeys.From(e.ElectionType));
+        e => "md:" + SeriesKeys.NameWithoutYear(e.ElectionType));
 
     protected override CollectResult NormalizeCore(CaptureReader capture)
     {

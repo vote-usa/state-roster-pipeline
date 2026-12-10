@@ -94,7 +94,7 @@ public sealed class WvNormalizeTests : IDisposable
     [InlineData("05/12/2026 - PRIMARY 2026", "primary")]
     [InlineData("2026-11-03 GENERAL", "general")]
     public void SeriesName_DropsTheLeadingDate(string name, string key) =>
-        Assert.Equal(key, SeriesKeys.From(WvCandidateMapper.SeriesName(name)));
+        Assert.Equal(key, SeriesKeys.NameWithoutYear(WvCandidateMapper.SeriesName(name)));
 
     [Fact]
     public void Normalize_LeavesOutCandidatesTheMapperDrops()

@@ -43,13 +43,13 @@ public sealed class WvCollector : IStateCollector
             .ToList();
 
     // WV has no election catalog; each candidate carries its election's fields.
-    private List<Election> ElectionsOf(IEnumerable<WestVirginiaCandidate> candidates) => SeriesKeys.Stamp(
+    private List<Election> ElectionsOf(IEnumerable<WestVirginiaCandidate> candidates) => SeriesKeys.AssignTo(
         candidates
             .GroupBy(c => c.ElectionId)
             .Select(g => WvCandidateMapper.ToElection(g.First(), _dateFormats))
             .OrderBy(e => e.ElectionDate)
             .ThenBy(e => e.ElectionId, StringComparer.Ordinal),
-        e => "wv:" + SeriesKeys.From(WvCandidateMapper.SeriesName(e.Name)));
+        e => "wv:" + SeriesKeys.NameWithoutYear(WvCandidateMapper.SeriesName(e.Name)));
 
     public CollectResult Normalize(CaptureReader capture) => Normalize(capture, null);
 

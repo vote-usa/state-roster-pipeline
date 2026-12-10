@@ -1,3 +1,4 @@
+using System.Globalization;
 using Dapper;
 using MySqlConnector;
 using StateBallot.Core;
@@ -39,6 +40,14 @@ public sealed class ElectionStore
         public int? LastCaptureId { get; init; }
         public string CreatedAt { get; init; } = "";
         public string UpdatedAt { get; init; } = "";
+
+        /// <summary>Whether this records the election with the source's id on the date (yyyy-MM-dd).</summary>
+        public bool Matches(string sourceElectionId, string date) => SourceElectionId == sourceElectionId && ElectionDate == date;
+
+        public bool Matches(Election election) =>
+            Matches(election.ElectionId, election.ElectionDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+
+        public DateOnly Date() => DateOnly.ParseExact(ElectionDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
 
     public sealed record Recorded(IReadOnlyList<ElectionRecord> Elections, int Added);

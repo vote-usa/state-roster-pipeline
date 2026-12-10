@@ -70,7 +70,7 @@ public sealed class WaCollector : IStateCollector
     public IReadOnlyList<Election> DiscoverElections(CaptureReader capture)
     {
         var (allElections, _) = new ElectionListScraper(_config, _dateFormats, _selectors).Parse(capture.Require(ElectionListScraper.Role).Text());
-        var elections = SeriesKeys.Stamp(allElections.Where(e => e.ElectionDate.Year == _year), e => "wa:" + SeriesKeys.From(e.Name));
+        var elections = SeriesKeys.AssignTo(allElections.Where(e => e.ElectionDate.Year == _year), e => "wa:" + SeriesKeys.NameWithoutYear(e.Name));
         return ElectionDiscovery.Complete(elections, StateCode);
     }
 

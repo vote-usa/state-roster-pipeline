@@ -31,9 +31,9 @@ public sealed class WyCollector(int year, string stateDataDir, string? inputData
 
     protected override List<Election> DiscoverElectionsCore(CaptureReader capture) => ParseElections(capture);
 
-    private List<Election> ParseElections(CaptureReader capture) => SeriesKeys.Stamp(
+    private List<Election> ParseElections(CaptureReader capture) => SeriesKeys.AssignTo(
         new ElectionDateScraper(Config, DateFormats).Parse(capture.Require(ElectionDateScraper.Role).Text(), Year),
-        e => "wy:" + SeriesKeys.From(e.ElectionType));
+        e => "wy:" + SeriesKeys.NameWithoutYear(e.ElectionType));
 
     protected override CollectResult NormalizeCore(CaptureReader capture)
     {

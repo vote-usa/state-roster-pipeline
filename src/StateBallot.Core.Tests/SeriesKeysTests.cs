@@ -10,13 +10,13 @@ public class SeriesKeysTests
     [InlineData("April Special", "april-special")]
     [InlineData("NON-PARTISAN", "non-partisan")]
     [InlineData("2026 Primary Election", "primary-election")]
-    public void From_LowersAndDropsYears(string text, string key) => Assert.Equal(key, SeriesKeys.From(text));
+    public void NameWithoutYear_LowersAndDropsYears(string text, string key) => Assert.Equal(key, SeriesKeys.NameWithoutYear(text));
 
     [Fact]
-    public void Stamp_SetsTheKeyTheCollectorComputes()
+    public void AssignTo_SetsTheKeyTheCollectorComputes()
     {
         var election = new Election { Name = "GENERAL 2026" };
-        Assert.Equal("general", Assert.Single(SeriesKeys.Stamp([election], e => SeriesKeys.From(e.Name))).SeriesKey);
+        Assert.Equal("general", Assert.Single(SeriesKeys.AssignTo([election], e => SeriesKeys.NameWithoutYear(e.Name))).SeriesKey);
     }
 
     [Fact]
