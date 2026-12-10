@@ -76,6 +76,13 @@ public abstract class StateCollectorBase<TConfig> : IStateCollector
         return result;
     }
 
+    public IReadOnlyList<Election> DiscoverElections(CaptureReader capture) =>
+        ElectionDiscovery.Complete(DiscoverElectionsCore(capture), StateCode);
+
+    /// <summary>Every election the capture shows, each with its series key. The base stamps the state.</summary>
+    protected virtual List<Election> DiscoverElectionsCore(CaptureReader capture) =>
+        throw new NotSupportedException($"{StateCode} does not discover elections yet.");
+
     /// <summary>
     /// Builds the elections, rows and manifest source lists from the capture alone.
     /// The base sorts the result and sets the manifest's NextRun afterwards.

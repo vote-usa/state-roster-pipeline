@@ -84,6 +84,37 @@ public class CollectResultFilterTests
     }
 
     [Fact]
+    public void ToElections_KeepsTheChosenElectionAndItsRows_AndStateLevelRows()
+    {
+        var result = TwoElections();
+        var general = result.Elections[1];
+
+        var filtered = CollectResultFilter.ToElections(result, [general]);
+
+        Assert.Same(general, Assert.Single(filtered.Elections));
+        Assert.Equal("Candidate 2", Assert.Single(filtered.Candidates).CandidateName);
+        Assert.Equal("m2", Assert.Single(filtered.Measures).MeasureId);
+        Assert.Equal("2026-11-03", Assert.Single(filtered.CountyBallots).ElectionDate);
+        Assert.Single(filtered.CountyDirectory);
+        Assert.Single(filtered.StatewideProposedMeasures);
+    }
+
+    [Fact]
+    public void ToElections_TellsElectionsOnTheSameDateApartBySourceId()
+    {
+        var result = new CollectResult();
+        foreach (var id in new[] { "896", "900" })
+        {
+            result.Elections.Add(new Election { ElectionId = id, ElectionDate = new DateOnly(2026, 2, 10), ElectionType = "Special" });
+            result.Candidates.Add(new CandidateRow { ElectionDate = "2026-02-10", ElectionType = "Special", SourceElectionId = id, CandidateName = id });
+        }
+
+        var filtered = CollectResultFilter.ToElections(result, [result.Elections[1]]);
+
+        Assert.Equal("900", Assert.Single(filtered.Candidates).CandidateName);
+    }
+
+    [Fact]
     public void ElectionDates_ListsDistinctDatesAscending()
     {
         string[] expected = ["2026-05-12", "2026-11-03"];

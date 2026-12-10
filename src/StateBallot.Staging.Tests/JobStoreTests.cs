@@ -54,6 +54,37 @@ public sealed class JobStoreIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MappingGroup_IsKeptOnTheJob_AndClearedWhenTheGroupIsDeleted()
+    {
+        var group = await new ColumnMappingStore(_db).CreateGroupAsync(new MappingGroup { Name = "WV candidates", StateCode = "WV" });
+        var jobId = await _jobs.EnqueueAsync(Job("WV", JobStore.Normalize, capture: 1) with { MappingGroupId = group.MappingGroupId });
+
+        Assert.Equal(group.MappingGroupId, (await _jobs.ClaimNextAsync())!.MappingGroupId);
+
+        await using var cn = await _db.OpenStagingAsync();
+        await cn.ExecuteAsync("DELETE FROM MappingGroups WHERE MappingGroupId = @Id", new { Id = group.MappingGroupId });
+        Assert.Null((await _jobs.GetAsync(jobId))!.MappingGroupId);
+    }
+
+    [Fact]
+    public async Task ChosenElections_AreKeptOnTheJob()
+    {
+        await using var cn = await _db.OpenStagingAsync();
+        await cn.ExecuteAsync(
+            """
+            INSERT INTO Elections (ElectionId, StateCode, ElectionDate, SourceElectionId, SeriesKey, CreatedAt, UpdatedAt) VALUES
+                (3, 'WV', '2026-11-03', '19080', 'wv:general', UTC_TIMESTAMP(), UTC_TIMESTAMP()),
+                (5, 'WV', '2026-05-12', '19079', 'wv:primary', UTC_TIMESTAMP(), UTC_TIMESTAMP());
+            """);
+        var chosen = await _jobs.EnqueueAsync(Job("WV", JobStore.Normalize, capture: 1) with { ElectionIds = [5, 3] });
+        var every = await _jobs.EnqueueAsync(Job("MD", JobStore.Normalize, capture: 1));
+
+        Assert.Equal([3, 5], (await _jobs.ClaimNextAsync())!.ElectionIds.Order());
+        Assert.Equal([3, 5], (await _jobs.GetAsync(chosen))!.ElectionIds.Order());
+        Assert.Empty((await _jobs.GetAsync(every))!.ElectionIds);
+    }
+
+    [Fact]
     public async Task FailedJob_PointsAtTheCaptureAndPassItBegan()
     {
         await using var cn = await _db.OpenStagingAsync();

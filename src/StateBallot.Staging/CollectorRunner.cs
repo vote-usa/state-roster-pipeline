@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using MySqlConnector;
 using StateBallot.Core;
+using StateBallot.Core.Output;
 using StateBallot.Core.Raw;
 using StateBallot.States.Ca;
 using StateBallot.States.Tx;
@@ -67,6 +68,18 @@ public sealed class CollectorRunner
         var persist = request.Persist && !request.DryRun;
         if (persist && _db is null)
             throw new RunSetupException("No staging database was configured. Pass --dry-run to collect without storing.");
+        if (request.MappingGroupId is not null && _db is null)
+            throw new RunSetupException("Normalizing with a mapping group needs the staging database.");
+
+        if (request.ElectionIds is { Count: > 0 })
+        {
+            if (request.Normalize is null)
+                throw new RunSetupException("Elections can only be chosen when normalizing an existing retrieve.");
+            if (request.ElectionDate is not null)
+                throw new RunSetupException("Choose elections or an election date, not both.");
+            if (!persist)
+                throw new RunSetupException("Chosen elections are recorded elections, so they need the staging database, not a dry run.");
+        }
 
         var inputDataRoot = Path.GetFullPath(pipelineDataRoot);
         var stateOutputDir = outputRoot is null ? null : DataPaths.StateOutputDir(outputRoot, state);
@@ -182,20 +195,12 @@ public sealed class CollectorRunner
         try
         {
             var collector = factory(capture.Year, stateOutputDir ?? inputDataRoot, inputDataRoot, links);
-            var collected = collector.Normalize(capture);
+            var elections = persist ? await RecordElectionsAsync(collector, state, captureId, capture, ct) : [];
+            var chosen = await ChooseElectionsAsync(request, state, captureId, elections, writer, passId, ct);
+            var mapping = await ChooseMappersAsync(request, elections, chosen, ct);
+            var collected = mapping.Mapper is null ? collector.Normalize(capture) : collector.Normalize(capture, mapping.Mapper);
             collected.Sources.AttachPayloadHashes(capture.Log.Fetches);
-
-            var result = collected;
-            if (request.ElectionDate is { } wanted)
-            {
-                var available = CollectResultFilter.ElectionDates(collected);
-                result = CollectResultFilter.ToElectionDate(collected, wanted);
-                if (result.Elections.Count == 0)
-                    throw new RunSetupException(
-                        $"No {state} election on {wanted} for {capture.Year}. " +
-                        $"Found: {(available.Count == 0 ? "none" : string.Join(", ", available))}.");
-                Console.WriteLine($"Filtered to the {wanted} election.");
-            }
+            var result = KeepRequestedElections(collected, request.ElectionDate, chosen, state, captureId, capture.Year);
 
             var summary = new StringWriter();
             result.PrintSummary(summary);
@@ -215,21 +220,10 @@ public sealed class CollectorRunner
             {
                 Console.Out.Flush();
                 var stored = await writer.CompletePassAsync(
-                    passId!.Value, result, summary.ToString(), captured.ToString(), ct);
+                    passId!.Value, result, summary.ToString(), captured.ToString(), mapping.RunElection, ct);
                 runs = stored.Runs;
                 unassigned = stored.UnassignedRowCount;
-
-                Console.WriteLine($"\nPass {passId} stored {runs.Count} election run(s):");
-                foreach (var run in runs)
-                {
-                    var pending = run.IsPending ? ", pending at the source" : "";
-                    Console.WriteLine(
-                        $"  run {run.RunId}  {run.ElectionDate}  {run.ElectionType,-16} " +
-                        $"{run.CandidateCount} candidate(s), {run.MeasureCount} measure(s), " +
-                        $"{run.CountyBallotCount} county ballot(s){pending}");
-                }
-                if (unassigned > 0)
-                    Console.WriteLine($"  {unassigned} row(s) could not be matched to an election, see PassUnassignedRows.");
+                PrintRuns(passId.Value, stored);
             }
             else if (request.DryRun)
             {
@@ -316,6 +310,200 @@ public sealed class CollectorRunner
             log.WriteLine($"Moved an older capture that reused this capture id to {aside}.");
         }
         return new RawSink(dir, name, state, year, links.ToFile());
+    }
+
+    /// <summary>
+    /// Records the elections a stored capture shows, as a normalize would before building runs, without
+    /// normalizing it. New elections inherit their series' mapping group.
+    /// </summary>
+    /// <param name="inputRoot">The pipeline data root holding data/raw; defaults to the repo's data/.</param>
+    public async Task<ElectionStore.Recorded> DiscoverAsync(int captureId, string? inputRoot = null, CancellationToken ct = default)
+    {
+        var (state, discovered) = await DiscoverInCaptureAsync(captureId, inputRoot, ct);
+        return await new ElectionStore(_db!).RecordAsync(state, captureId, discovered, ct);
+    }
+
+    private async Task<(string State, IReadOnlyList<Election> Elections)> DiscoverInCaptureAsync(
+        int captureId, string? inputRoot, CancellationToken ct)
+    {
+        if (_db is null)
+            throw new RunSetupException("Discovering elections needs the staging database.");
+
+        var info = await new CaptureWriter(_db).GetAsync(captureId, ct)
+            ?? throw new RunSetupException($"No capture {captureId} in staging.");
+        var state = info.StateCode.ToUpperInvariant();
+        if (!CollectorDiscovery.Discover().TryGetValue(state, out var factory))
+            throw new RunSetupException($"{state} has no collector.");
+
+        var inputDataRoot = Path.GetFullPath(inputRoot ?? FindDataRoot());
+        var (captureDir, _) = await LocateCaptureAsync(
+            captureId.ToString(CultureInfo.InvariantCulture), state, RawRetention.StateDir(inputDataRoot, state), persist: true, ct);
+        var capture = new CaptureReader(captureDir);
+        var links = capture.Log.Links is { } snapshot
+            ? SourceLinkSet.FromFile(snapshot, $"capture {capture.CaptureId}", state)
+            : await LoadLinksAsync(state, inputDataRoot, persist: true, TextWriter.Null, ct);
+
+        try
+        {
+            return (state, factory(capture.Year, inputDataRoot, inputDataRoot, links).DiscoverElections(capture));
+        }
+        catch (NotSupportedException ex)
+        {
+            throw new RunSetupException(ex.Message);
+        }
+    }
+
+    /// <summary>Records the elections the capture shows. A collector that can't discover them yet records none.</summary>
+    private async Task<IReadOnlyList<ElectionStore.ElectionRecord>> RecordElectionsAsync(
+        IStateCollector collector, string state, int? captureId, CaptureReader capture, CancellationToken ct)
+    {
+        IReadOnlyList<Election> discovered;
+        try
+        {
+            discovered = collector.DiscoverElections(capture);
+        }
+        catch (NotSupportedException ex)
+        {
+            Console.WriteLine($"{ex.Message} Runs are not linked to recorded elections.");
+            return [];
+        }
+
+        var recorded = await new ElectionStore(_db!).RecordAsync(state, captureId, discovered, ct);
+        Console.WriteLine($"Elections discovered: {recorded.Elections.Count}, {recorded.Added} new.");
+        foreach (var e in recorded.Elections.Where(e => e.MappingGroupId is not null))
+            Console.WriteLine($"  {e.ElectionName} ({e.ElectionDate}) maps candidates with mapping group {e.MappingGroupId} ({e.MappingGroupSource}).");
+        return recorded.Elections;
+    }
+
+    /// <summary>
+    /// The recorded elections the request chose, found among those this capture's discovery recorded and
+    /// stored on the pass; null when the request chose none.
+    /// </summary>
+    private static async Task<IReadOnlyList<ElectionStore.ElectionRecord>?> ChooseElectionsAsync(
+        RunRequest request, string state, int? captureId, IReadOnlyList<ElectionStore.ElectionRecord> discovered,
+        RunWriter? writer, int? passId, CancellationToken ct)
+    {
+        if (request.ElectionIds is not { Count: > 0 } ids)
+            return null;
+        if (discovered.Count == 0)
+            throw new RunSetupException($"{state} does not discover elections, so a normalize can't be limited to chosen ones.");
+
+        var chosen = ids.Distinct()
+            .Select(id => discovered.FirstOrDefault(e => e.ElectionId == id)
+                ?? throw new RunSetupException($"Election {id} is not among the elections retrieve {captureId} shows."))
+            .ToList();
+        await writer!.RecordPassElectionsAsync(passId!.Value, chosen.Select(e => e.ElectionId), ct);
+        Console.WriteLine($"Building only {string.Join(", ", chosen.Select(e => $"{e.ElectionName} ({e.ElectionDate})"))}.");
+        return chosen;
+    }
+
+    /// <param name="Mapper">Builds candidates in place of the collector's own mapping; null when nothing does.</param>
+    /// <param name="RunElection">The recorded election a run is for, and the mapping that built its candidates.</param>
+    private sealed record CandidateMapping(ICandidateRowMapper? Mapper, Func<ElectionOut, RunWriter.RunElection> RunElection);
+
+    /// <summary>
+    /// The request's mapping group for every election, or else each election's own group, along with what each
+    /// run records of it.
+    /// </summary>
+    private async Task<CandidateMapping> ChooseMappersAsync(
+        RunRequest request, IReadOnlyList<ElectionStore.ElectionRecord> elections,
+        IReadOnlyList<ElectionStore.ElectionRecord>? chosen, CancellationToken ct)
+    {
+        ElectionStore.ElectionRecord? Recorded(ElectionOut e) => elections.FirstOrDefault(r => r.Matches(e.ElectionId, e.ElectionDate));
+
+        if (request.MappingGroupId is { } groupId)
+        {
+            var every = await CandidateMapper.LoadAsync(_db!, groupId, ct);
+            Console.WriteLine($"Candidates are mapped with mapping group {groupId} in every election.");
+            return new CandidateMapping(every, e => new RunWriter.RunElection(Recorded(e)?.ElectionId, groupId, every.MappingVersionId));
+        }
+
+        var requested = chosen
+            ?? (request.ElectionDate is { } date ? elections.Where(r => r.ElectionDate == date).ToList() : elections);
+        var (mapper, byGroup) = await ElectionMappersAsync(requested, ct);
+        return new CandidateMapping(mapper, e =>
+        {
+            var record = Recorded(e);
+            var built = record?.MappingGroupId is { } group ? byGroup.GetValueOrDefault(group) : null;
+            return new RunWriter.RunElection(record?.ElectionId, built?.MappingGroupId, built?.MappingVersionId);
+        });
+    }
+
+    /// <summary>
+    /// The result narrowed to the elections the request chose, or to its election date. Fails when a chosen
+    /// election was not built, or no election is on the date.
+    /// </summary>
+    private static CollectResult KeepRequestedElections(
+        CollectResult collected, string? electionDate, IReadOnlyList<ElectionStore.ElectionRecord>? chosen,
+        string state, int? captureId, int year)
+    {
+        if (chosen is not null)
+        {
+            var unbuilt = chosen.Where(r => !collected.Elections.Any(r.Matches)).ToList();
+            if (unbuilt.Count > 0)
+                throw new RunSetupException(
+                    $"{state} built nothing for {string.Join(", ", unbuilt.Select(r => $"election {r.ElectionId} ({r.ElectionName}, {r.ElectionDate})"))} " +
+                    $"from retrieve {captureId}. Its data may not be in the retrieve.");
+            return CollectResultFilter.ToElections(collected, collected.Elections.Where(e => chosen.Any(r => r.Matches(e))).ToList());
+        }
+
+        if (electionDate is not { } wanted)
+            return collected;
+
+        var available = CollectResultFilter.ElectionDates(collected);
+        var result = CollectResultFilter.ToElectionDate(collected, wanted);
+        if (result.Elections.Count == 0)
+            throw new RunSetupException(
+                $"No {state} election on {wanted} for {year}. " +
+                $"Found: {(available.Count == 0 ? "none" : string.Join(", ", available))}.");
+        Console.WriteLine($"Filtered to the {wanted} election.");
+        return result;
+    }
+
+    private static void PrintRuns(int passId, RunWriter.PassResult stored)
+    {
+        Console.WriteLine($"\nPass {passId} stored {stored.Runs.Count} election run(s):");
+        foreach (var run in stored.Runs)
+        {
+            var pending = run.IsPending ? ", pending at the source" : "";
+            Console.WriteLine(
+                $"  run {run.RunId}  {run.ElectionDate}  {run.ElectionType,-16} " +
+                $"{run.CandidateCount} candidate(s), {run.MeasureCount} measure(s), " +
+                $"{run.CountyBallotCount} county ballot(s){pending}");
+        }
+        if (stored.UnassignedRowCount > 0)
+            Console.WriteLine($"  {stored.UnassignedRowCount} row(s) could not be matched to an election, see PassUnassignedRows.");
+    }
+
+    /// <summary>
+    /// A mapper for the elections that have a mapping group, or null when none does, and the groups that loaded.
+    /// A group that can't be loaded fails the pass only when the collector builds that election's candidates.
+    /// </summary>
+    private async Task<(ICandidateRowMapper? Mapper, IReadOnlyDictionary<int, CandidateMapper> ByGroup)> ElectionMappersAsync(
+        IReadOnlyList<ElectionStore.ElectionRecord> elections, CancellationToken ct)
+    {
+        var loaded = new Dictionary<int, ICandidateRowMapper>();
+        var byElection = new Dictionary<(string, DateOnly), ICandidateRowMapper>();
+        foreach (var election in elections.Where(e => e.MappingGroupId is not null))
+        {
+            var groupId = election.MappingGroupId!.Value;
+            if (!loaded.TryGetValue(groupId, out var mapper))
+            {
+                try
+                {
+                    mapper = await CandidateMapper.LoadAsync(_db!, groupId, ct);
+                }
+                catch (RunSetupException ex)
+                {
+                    mapper = ElectionCandidateMappers.Unusable(ex.Message);
+                }
+                loaded[groupId] = mapper;
+            }
+            byElection[(election.SourceElectionId, election.Date())] = mapper;
+        }
+
+        var usable = loaded.Where(g => g.Value is CandidateMapper).ToDictionary(g => g.Key, g => (CandidateMapper)g.Value);
+        return (byElection.Count == 0 ? null : new ElectionCandidateMappers(byElection), usable);
     }
 
     /// <summary>

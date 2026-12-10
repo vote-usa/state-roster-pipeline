@@ -30,7 +30,10 @@ public class SourceLinkSeedTests
         foreach (var set in LinkStore.LoadSeeds(CollectorRunner.FindDataRoot(), null))
         {
             var path = DataPaths.SourceLinksPath(CollectorRunner.FindDataRoot(), set.StateCode);
-            Assert.Equal(File.ReadAllText(path), set.ToJson());
+            Assert.Equal(Lf(File.ReadAllText(path)), Lf(set.ToJson()));
         }
     }
+
+    // Git may check the files out with CRLF line endings.
+    private static string Lf(string text) => text.Replace("\r\n", "\n");
 }

@@ -25,6 +25,18 @@ public static class WaMapper
         LocalJurisdiction = isStatewideCategory || string.IsNullOrWhiteSpace(race.Jurisdiction) ? null : race.Jurisdiction.Trim(),
     };
 
+    /// <summary>
+    /// A candidate's source columns for a saved mapping: its category, race and own fields, e.g.
+    /// "Race.Name" and "Candidate.BallotName". The race's measure text and candidate list are left out.
+    /// </summary>
+    public static Dictionary<string, string> SourceFields(GuideCategory category, GuideRace race, GuideCandidate candidate) =>
+        RecordFlattener.Flatten(new
+        {
+            Category = new { category.CategoryCode, category.Name },
+            Race = new { race.RaceID, race.Name, race.Jurisdiction, race.CountyCode, race.MultiCounty },
+            Candidate = candidate,
+        });
+
     public static MeasureRow ToMeasureRow(
         string stateCode, Election election, GuideRace race, string? county, string sourceUrl) => new()
     {

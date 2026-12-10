@@ -27,6 +27,12 @@ public sealed record RunRequest(string State, int Year)
     /// </summary>
     public string? Normalize { get; init; }
 
+    /// <summary>Convert candidates with this saved mapping group instead of the collector's own mapping.</summary>
+    public int? MappingGroupId { get; init; }
+
+    /// <summary>Recorded elections to build runs for; null or empty builds every election the collector does.</summary>
+    public IReadOnlyList<int>? ElectionIds { get; init; }
+
     /// <summary>Stop after the capture stage.</summary>
     public bool CaptureOnly { get; init; }
 
