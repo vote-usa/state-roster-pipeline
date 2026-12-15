@@ -67,8 +67,8 @@ A run has two stages. The **capture** fetches every source page for a state and 
 | `PassProposedMeasures` | state level | statewide measures with no ballot date yet |
 | `PassUnassignedRows` | exception log | rows whose election could not be identified, with the reason |
 | `Jobs` | one run requested from the console | what to run (`capture`, `normalize` of a named capture, or `both`), optional election filter, who asked, status, and the capture and pass it produced |
-| `RegionUrls` | one URL a person keeps for a state, or for counties and a city in it | the URL, its type (`official_landing`, `ballotpedia`, `candidate_data`, `measure_data`), counties (JSON), city, a deleted flag, who last edited it. For people to read; collectors use `SourceLinks` |
-| `RegionUrlVersions` | one add, edit, delete or revert of a region URL | the URL's fields as saved, the action, who and when. The console's edit history and change log |
+| `RegionUrls` | one URL a person keeps for a state, or for counties and a city in it | the URL, its type (`official_landing`, `ballotpedia`, `candidate_data`, `measure_data`), counties (JSON), city, a deleted flag, who last edited it. `LinkKey` / `LinkVariant` name the `SourceLinks` row a whole-state roster URL replaces, and retrieves then fetch it in that link's place. Without a `LinkKey` a URL is for people to read |
+| `RegionUrlVersions` | one add, edit, delete or revert of a region URL | the URL's fields as saved, including `LinkKey` / `LinkVariant`, the action, who and when. The console's edit history and change log |
 | `Users` | one person who can sign in to the run console | user name, password hash (ASP.NET Core Identity `PasswordHasher`), disabled flag, failed sign-ins in a row, lockout end, last sign-in. No roles: every user can do everything. Added with `--add-user <name>` |
 
 The payloads themselves are not in the database. They are files under `data/raw/<xx>/<capture id>/` beside a `fetch_log.json` that mirrors `CaptureFetches`, gitignored and pruned to the newest few per state by `--keep-raw` (default 3). `CaptureFetches` rows are kept after the files are pruned, so a stored row can always be tied to the hash of the payload it came from. Passes stored before captures existed have a null `CaptureId`.
@@ -127,12 +127,14 @@ every database wipe.
 The dev loop: `docker compose down -v && docker compose up -d mysql`, `--migrate` (every
 link is seeded), edit in the console or SQL, `--export-links`, commit.
 
+A roster URL on a state's page in the console can replace one of the state's fetch links (its "Used by retrieves" choice). Only a Candidate Data or Measure Data URL for the whole state can, one URL per link, and it may use only the placeholders the link's own URL uses. The replacement is applied when a retrieve loads its links, so the `SourceLinks` row keeps its seeded URL, `--export-links` never writes a roster URL into a seed file, and setting the URL back to reference only (or deleting it) returns retrieves to the seeded URL. The capture's links snapshot holds the URL actually used, with a note naming the roster URL.
+
 Which links a run uses:
 
 | Run | Links come from |
 | --- | --- |
-| Stored capture | `SourceLinks`. Fails with "run --migrate" when the state has no rows. |
-| `--dry-run` capture | `SourceLinks` when the database is reachable and has the state's rows, otherwise the seed file. The run log says which. |
+| Stored capture | `SourceLinks`, with each roster URL that replaces a link (`RegionUrls.LinkKey`) in that link's place. Fails with "run --migrate" when the state has no rows, and when a roster URL names a link the state no longer has. |
+| `--dry-run` capture | The same when the database is reachable and has the state's rows, otherwise the seed file. The run log says which, and which roster URLs replaced links. |
 | Normalize (including `--normalize <id>`) | The capture's own snapshot (`fetch_log.json` `links`, mirrored in `Captures.LinksJson`), so a later edit never changes what an old capture's rows say they came from. Captures made before migration 5 have no snapshot and use the current links. |
 
 ## Migrations
@@ -158,6 +160,7 @@ Adding one: a new class `M00n_<Name>` with `[Migration(n, "<description>")]`, im
 | 10 | `M010_Users` | `Users`, who can sign in to the run console |
 | 11 | `M011_Rulesets` | `Rulesets`, `RulesetSteps`, `RulesetStepParams` |
 | 12 | `M012_MappingRulesets` | `TargetMappingRulesets`, `MappingInputRulesets`. Drops `TransformSteps` and `TransformStepParams` without copying them |
+| 15 | `M015_RegionUrlLinks` | `LinkKey`, `LinkVariant` on `RegionUrls` and `RegionUrlVersions` |
 
 ## Tests
 

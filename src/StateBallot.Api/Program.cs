@@ -77,6 +77,7 @@ api.MapGet("/states", async (CancellationToken ct) =>
     var passes = (await queries.LatestPassesAsync(ct)).ToDictionary(p => p.StateCode);
     var succeeded = (await queries.LatestSucceededPassesAsync(ct)).ToDictionary(p => p.StateCode);
     var elections = (await queries.LatestRunsAsync(ct)).ToLookup(r => r.StateCode);
+    var urls = (await regionUrls.ListAllAsync(ct)).ToLookup(u => u.StateCode);
 
     return catalog.Codes.Order().Select(code =>
     {
@@ -91,6 +92,7 @@ api.MapGet("/states", async (CancellationToken ct) =>
             gapCount = good?.Gaps.Count,
             nextRun = good?.NextRun,
             sources = good?.Sources ?? [],
+            urls = urls[code],
             elections = elections[code],
         };
     });

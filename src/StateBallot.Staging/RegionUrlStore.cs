@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Dapper;
 using MySqlConnector;
+using StateBallot.Core;
 
 namespace StateBallot.Staging;
 
@@ -8,6 +9,8 @@ namespace StateBallot.Staging;
 /// The URLs a person keeps for a state, or for counties and a city in it (RegionUrls), and every
 /// version of them (RegionUrlVersions). Each change writes the URL as it now is and a version row in
 /// one transaction. Nothing is removed: a delete marks the URL deleted and can be reverted.
+/// A whole-state roster URL can name the SourceLinks row it replaces (LinkKey, LinkVariant), and
+/// retrieves then fetch it in place of that link's URL (see <see cref="LinkStore.LoadForCaptureAsync"/>).
 /// Timestamps are read back as UTC ISO strings.
 /// </summary>
 public sealed class RegionUrlStore
@@ -20,13 +23,18 @@ public sealed class RegionUrlStore
     /// <summary>The URL types, as the console's picker lists them.</summary>
     public static readonly IReadOnlyList<string> UrlTypes = ["official_landing", "ballotpedia", "candidate_data", "measure_data"];
 
+    /// <summary>The types listed under Roster URLs, the only ones a retrieve can use.</summary>
+    public static readonly IReadOnlyList<string> RosterTypes = ["candidate_data", "measure_data"];
+
     private const string IsoFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'";
 
     private readonly StagingDb _db;
 
     public RegionUrlStore(StagingDb db) => _db = db;
 
-    public sealed record SaveUrl(string StateCode, IReadOnlyList<string> Counties, string? City, string Url, string UrlType, string EditedBy);
+    public sealed record SaveUrl(
+        string StateCode, IReadOnlyList<string> Counties, string? City, string Url, string UrlType, string EditedBy,
+        string? LinkKey = null, string? LinkVariant = null);
 
     public sealed class UrlView
     {
@@ -36,6 +44,9 @@ public sealed class RegionUrlStore
         public string? City { get; init; }
         public string Url { get; init; } = "";
         public string UrlType { get; init; } = "";
+        /// <summary>The source link a retrieve fetches this URL in place of, or null when it is for reference only.</summary>
+        public string? LinkKey { get; init; }
+        public string LinkVariant { get; init; } = "";
         public string UpdatedAt { get; init; } = "";
         public string UpdatedBy { get; init; } = "";
         /// <summary>When a retrieve of this state last fetched this URL.</summary>
@@ -52,11 +63,16 @@ public sealed class RegionUrlStore
         public string? City { get; init; }
         public string Url { get; init; } = "";
         public string UrlType { get; init; } = "";
+        public string? LinkKey { get; init; }
+        public string LinkVariant { get; init; } = "";
         public string EditedAt { get; init; } = "";
         public string EditedBy { get; init; } = "";
         /// <summary>When a retrieve of the state last fetched the URL while this version was current.</summary>
         public string? LastUsedAt { get; init; }
     }
+
+    /// <summary>A link a state's retrieves fetch, which a roster URL can replace.</summary>
+    public sealed record FetchLink(string Key, string Variant, string Url, string? Format, string? Notes);
 
     /// <summary>A retrieve of a state that fetched a URL.</summary>
     public sealed record UrlUse(string StateCode, string Url, DateTime At);
@@ -98,7 +114,18 @@ public sealed class RegionUrlStore
         if (editedBy.Length is 0 or > 100)
             throw new ArgumentException("Enter your name (up to 100 characters). It is recorded on the edit.");
 
-        return new SaveUrl(state, counties, city.Length > 0 ? city : null, url, request.UrlType, editedBy);
+        var linkKey = (request.LinkKey ?? "").Trim();
+        var linkVariant = linkKey.Length == 0 ? "" : (request.LinkVariant ?? "").Trim().ToLowerInvariant();
+        if (linkKey.Length > 0)
+        {
+            if (!RosterTypes.Contains(request.UrlType))
+                throw new ArgumentException("Only a Candidate Data or Measure Data URL can be used by retrieves.");
+            if (counties.Count > 0 || city.Length > 0)
+                throw new ArgumentException("Retrieves fetch a state's data for the whole state, so a URL they use can't have a county or city.");
+        }
+
+        return new SaveUrl(
+            state, counties, city.Length > 0 ? city : null, url, request.UrlType, editedBy, linkKey.Length > 0 ? linkKey : null, linkVariant);
     }
 
     /// <summary>The latest use of a URL in a state at or after <paramref name="from"/> and before <paramref name="until"/>, when given.</summary>
@@ -111,14 +138,32 @@ public sealed class RegionUrlStore
     }
 
     /// <summary>The state's URLs that are not deleted, oldest first.</summary>
-    public async Task<IReadOnlyList<UrlView>> ListAsync(string stateCode, CancellationToken ct = default)
+    public Task<IReadOnlyList<UrlView>> ListAsync(string stateCode, CancellationToken ct = default) =>
+        ListWhereAsync("StateCode = @state AND NOT IsDeleted", new { state = stateCode }, ct);
+
+    /// <summary>Every state's URLs that are not deleted, oldest first.</summary>
+    public Task<IReadOnlyList<UrlView>> ListAllAsync(CancellationToken ct = default) =>
+        ListWhereAsync("NOT IsDeleted", new { }, ct);
+
+    private async Task<IReadOnlyList<UrlView>> ListWhereAsync(string where, object args, CancellationToken ct)
     {
         await using var cn = await _db.OpenStagingAsync(ct);
         var rows = (await cn.QueryAsync<UrlRow>(new CommandDefinition(
-            "SELECT * FROM RegionUrls WHERE StateCode = @state AND NOT IsDeleted ORDER BY UrlId",
-            new { state = stateCode }, cancellationToken: ct))).AsList();
+            $"SELECT * FROM RegionUrls WHERE {where} ORDER BY UrlId", args, cancellationToken: ct))).AsList();
         var uses = await UsesAsync(cn, rows.Select(r => (r.StateCode, r.Url)), ct);
         return rows.Select(r => r.ToView(uses)).ToList();
+    }
+
+    /// <summary>The active links the state's retrieves fetch, with their seeded URLs, for the console's "Used by retrieves" picker.</summary>
+    public async Task<IReadOnlyList<FetchLink>> FetchLinksAsync(string stateCode, CancellationToken ct = default)
+    {
+        await using var cn = await _db.OpenStagingAsync(ct);
+        return (await cn.QueryAsync<FetchLink>(new CommandDefinition(
+            """
+            SELECT LinkKey AS `Key`, Variant, UrlTemplate AS Url, Format, Notes FROM SourceLinks
+            WHERE StateCode = @state AND Kind = @fetch AND IsActive ORDER BY SourceLinkId
+            """,
+            new { state = stateCode, fetch = SourceLinkKind.Fetch }, cancellationToken: ct))).AsList();
     }
 
     /// <summary>The URL, or null when there is none. A deleted URL is returned too.</summary>
@@ -162,10 +207,11 @@ public sealed class RegionUrlStore
         await using var cn = await _db.OpenStagingAsync(ct);
         await using var tx = await cn.BeginTransactionAsync(ct);
         await RefuseDuplicateAsync(cn, tx, null, url, ct);
+        await CheckLinkAsync(cn, tx, null, url.StateCode, url.LinkKey, url.LinkVariant ?? "", url.Url, ct);
         var urlId = await cn.ExecuteScalarAsync<int>(new CommandDefinition(
             """
-            INSERT INTO RegionUrls (StateCode, CountiesJson, City, Url, UrlType, IsDeleted, UpdatedAt, UpdatedBy)
-            VALUES (@StateCode, @CountiesJson, @City, @Url, @UrlType, FALSE, UTC_TIMESTAMP(), @EditedBy);
+            INSERT INTO RegionUrls (StateCode, CountiesJson, City, Url, UrlType, LinkKey, LinkVariant, IsDeleted, UpdatedAt, UpdatedBy)
+            VALUES (@StateCode, @CountiesJson, @City, @Url, @UrlType, @LinkKey, @LinkVariant, FALSE, UTC_TIMESTAMP(), @EditedBy);
             SELECT LAST_INSERT_ID();
             """,
             Args(url), tx, cancellationToken: ct));
@@ -189,10 +235,11 @@ public sealed class RegionUrlStore
             throw new ArgumentException($"URL {urlId} was deleted. Revert it from its history to use it again.");
 
         await RefuseDuplicateAsync(cn, tx, urlId, url, ct);
+        await CheckLinkAsync(cn, tx, urlId, url.StateCode, url.LinkKey, url.LinkVariant ?? "", url.Url, ct);
         await cn.ExecuteAsync(new CommandDefinition(
             """
             UPDATE RegionUrls SET StateCode = @StateCode, CountiesJson = @CountiesJson, City = @City, Url = @Url,
-                UrlType = @UrlType, UpdatedAt = UTC_TIMESTAMP(), UpdatedBy = @EditedBy
+                UrlType = @UrlType, LinkKey = @LinkKey, LinkVariant = @LinkVariant, UpdatedAt = UTC_TIMESTAMP(), UpdatedBy = @EditedBy
             WHERE UrlId = @UrlId
             """,
             Args(url, urlId), tx, cancellationToken: ct));
@@ -234,14 +281,15 @@ public sealed class RegionUrlStore
             throw new ArgumentException($"URL {urlId} has no version {versionId}.");
         if (version.Action == Deleted)
             throw new ArgumentException("That version is the delete. Revert to a version before it.");
+        await CheckLinkAsync(cn, tx, urlId, version.StateCode, version.LinkKey, version.LinkVariant, version.Url, ct);
 
         await cn.ExecuteAsync(new CommandDefinition(
             """
             UPDATE RegionUrls SET StateCode = @StateCode, CountiesJson = @CountiesJson, City = @City, Url = @Url,
-                UrlType = @UrlType, IsDeleted = FALSE, UpdatedAt = UTC_TIMESTAMP(), UpdatedBy = @editedBy
+                UrlType = @UrlType, LinkKey = @LinkKey, LinkVariant = @LinkVariant, IsDeleted = FALSE, UpdatedAt = UTC_TIMESTAMP(), UpdatedBy = @editedBy
             WHERE UrlId = @urlId
             """,
-            new { version.StateCode, version.CountiesJson, version.City, version.Url, version.UrlType, editedBy, urlId },
+            new { version.StateCode, version.CountiesJson, version.City, version.Url, version.UrlType, version.LinkKey, version.LinkVariant, editedBy, urlId },
             tx, cancellationToken: ct));
         await WriteVersionAsync(cn, tx, urlId, Reverted, ct);
         await tx.CommitAsync(ct);
@@ -310,6 +358,42 @@ public sealed class RegionUrlStore
             throw new ArgumentException($"That URL is already listed for the same region and type (URL {duplicate.UrlId}).");
     }
 
+    /// <summary>
+    /// Refuses a URL that would replace a link retrieves can't use it for: one the state doesn't have as an
+    /// active fetch link, one another URL already replaces, or one whose URL can't fill the placeholders used.
+    /// </summary>
+    private static async Task CheckLinkAsync(
+        MySqlConnection cn, MySqlTransaction tx, int? urlId, string state, string? linkKey, string linkVariant, string url, CancellationToken ct)
+    {
+        if (linkKey is null)
+            return;
+        var name = SourceLinkSet.Describe(linkKey, linkVariant);
+        var template = await cn.QueryFirstOrDefaultAsync<string>(new CommandDefinition(
+            """
+            SELECT UrlTemplate FROM SourceLinks
+            WHERE StateCode = @state AND LinkKey = @linkKey AND Variant = @linkVariant AND Kind = @fetch AND IsActive
+            """,
+            new { state, linkKey, linkVariant, fetch = SourceLinkKind.Fetch }, tx, cancellationToken: ct));
+        if (template is null)
+            throw new ArgumentException($"{state} has no active {name} link for retrieves to fetch.");
+
+        var fillable = SourceLinkSet.PlaceholdersIn(template);
+        var unfillable = SourceLinkSet.PlaceholdersIn(url).Except(fillable).Select(p => $"{{{p}}}").ToList();
+        if (unfillable.Count > 0)
+            throw new ArgumentException(
+                $"Retrieves can't fill {string.Join(", ", unfillable)} for the {name} link. " +
+                (fillable.Count == 0 ? "Its URL has no placeholders." : $"Its URL uses only {string.Join(", ", fillable.Select(p => $"{{{p}}}"))}."));
+
+        var taken = await cn.QueryFirstOrDefaultAsync<int?>(new CommandDefinition(
+            """
+            SELECT UrlId FROM RegionUrls
+            WHERE StateCode = @state AND LinkKey = @linkKey AND LinkVariant = @linkVariant AND NOT IsDeleted AND UrlId <> @urlId
+            """,
+            new { state, linkKey, linkVariant, urlId = urlId ?? 0 }, tx, cancellationToken: ct));
+        if (taken is { } other)
+            throw new ArgumentException($"URL {other} already replaces the {name} link. Set that one back to reference only first.");
+    }
+
     private static Task<UrlRow?> RowAsync(MySqlConnection cn, MySqlTransaction? tx, int urlId, CancellationToken ct) =>
         cn.QueryFirstOrDefaultAsync<UrlRow>(new CommandDefinition(
             $"SELECT * FROM RegionUrls WHERE UrlId = @urlId{(tx is null ? "" : " FOR UPDATE")}", new { urlId }, tx, cancellationToken: ct));
@@ -318,14 +402,15 @@ public sealed class RegionUrlStore
     private static Task WriteVersionAsync(MySqlConnection cn, MySqlTransaction tx, int urlId, string action, CancellationToken ct) =>
         cn.ExecuteAsync(new CommandDefinition(
             """
-            INSERT INTO RegionUrlVersions (UrlId, Action, StateCode, CountiesJson, City, Url, UrlType, EditedAt, EditedBy)
-            SELECT UrlId, @action, StateCode, CountiesJson, City, Url, UrlType, UpdatedAt, UpdatedBy FROM RegionUrls WHERE UrlId = @urlId
+            INSERT INTO RegionUrlVersions (UrlId, Action, StateCode, CountiesJson, City, Url, UrlType, LinkKey, LinkVariant, EditedAt, EditedBy)
+            SELECT UrlId, @action, StateCode, CountiesJson, City, Url, UrlType, LinkKey, LinkVariant, UpdatedAt, UpdatedBy FROM RegionUrls WHERE UrlId = @urlId
             """,
             new { urlId, action }, tx, cancellationToken: ct));
 
     private static object Args(SaveUrl url, int urlId = 0) => new
     {
         UrlId = urlId, url.StateCode, CountiesJson = JsonSerializer.Serialize(url.Counties), url.City, url.Url, url.UrlType, url.EditedBy,
+        url.LinkKey, LinkVariant = url.LinkVariant ?? "",
     };
 
     private static IReadOnlyList<string> ParseCounties(string json) => JsonSerializer.Deserialize<List<string>>(json) ?? [];
@@ -340,6 +425,8 @@ public sealed class RegionUrlStore
         public string? City { get; set; }
         public string Url { get; set; } = "";
         public string UrlType { get; set; } = "";
+        public string? LinkKey { get; set; }
+        public string LinkVariant { get; set; } = "";
         public bool IsDeleted { get; set; }
         public DateTime UpdatedAt { get; set; }
         public string UpdatedBy { get; set; } = "";
@@ -347,7 +434,7 @@ public sealed class RegionUrlStore
         public UrlView ToView(IReadOnlyList<UrlUse> uses) => new()
         {
             UrlId = UrlId, StateCode = StateCode, Counties = ParseCounties(CountiesJson), City = City, Url = Url, UrlType = UrlType,
-            UpdatedAt = Iso(UpdatedAt)!, UpdatedBy = UpdatedBy, LastUsedAt = Iso(LastUsed(uses, StateCode, Url)),
+            LinkKey = LinkKey, LinkVariant = LinkVariant, UpdatedAt = Iso(UpdatedAt)!, UpdatedBy = UpdatedBy, LastUsedAt = Iso(LastUsed(uses, StateCode, Url)),
         };
     }
 
@@ -361,13 +448,15 @@ public sealed class RegionUrlStore
         public string? City { get; set; }
         public string Url { get; set; } = "";
         public string UrlType { get; set; } = "";
+        public string? LinkKey { get; set; }
+        public string LinkVariant { get; set; } = "";
         public DateTime EditedAt { get; set; }
         public string EditedBy { get; set; } = "";
 
         public VersionView ToView(DateTime? lastUsed) => new()
         {
             VersionId = VersionId, UrlId = UrlId, Action = Action, StateCode = StateCode, Counties = ParseCounties(CountiesJson),
-            City = City, Url = Url, UrlType = UrlType, EditedAt = Iso(EditedAt)!, EditedBy = EditedBy, LastUsedAt = Iso(lastUsed),
+            City = City, Url = Url, UrlType = UrlType, LinkKey = LinkKey, LinkVariant = LinkVariant, EditedAt = Iso(EditedAt)!, EditedBy = EditedBy, LastUsedAt = Iso(lastUsed),
         };
     }
 }
