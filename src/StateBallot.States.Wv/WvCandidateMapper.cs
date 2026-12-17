@@ -22,6 +22,15 @@ public static class WvCandidateMapper
         SourceUrl = "",
     };
 
+    /// <summary>
+    /// The election's name without its leading date, e.g. "06/09/2026 - TOWN OF HAMLIN MUNICIPAL" gives the town's
+    /// election, so each municipal election is its own series and not one of every "NON-PARTISAN" election.
+    /// </summary>
+    public static string SeriesName(string electionName) => LeadingDate.Replace(electionName, "");
+
+    private static readonly System.Text.RegularExpressions.Regex LeadingDate =
+        new(@"^\s*(?:\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})\s*-?\s*");
+
     public static CandidateRow ToCandidateRow(WestVirginiaCandidate c, Election election, string sourceUrl) => new()
     {
         State = "WV",

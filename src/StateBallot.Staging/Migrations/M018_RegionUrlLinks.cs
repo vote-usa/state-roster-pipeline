@@ -6,8 +6,8 @@ namespace StateBallot.Staging.Migrations;
 /// A roster URL can name the SourceLinks row it replaces. A retrieve then fetches the roster URL
 /// in place of that link's seeded URL. The version table keeps the choice so a revert restores it.
 /// </summary>
-[Migration(15, "Region URLs replace source links")]
-public sealed class M015_RegionUrlLinks : Migration
+[Migration(18, "Region URLs replace source links")]
+public sealed class M018_RegionUrlLinks : Migration
 {
     public override void Up()
     {

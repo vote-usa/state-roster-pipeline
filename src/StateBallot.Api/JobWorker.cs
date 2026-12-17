@@ -69,6 +69,8 @@ public sealed class JobWorker(StagingDb db, JobStore jobs, DataRoot dataRoot, IL
             ElectionDate = job.ElectionFilter,
             Normalize = job.Kind == JobStore.Normalize ? job.NormalizeCaptureId?.ToString(CultureInfo.InvariantCulture) : null,
             CaptureOnly = job.Kind == JobStore.Capture,
+            MappingGroupId = job.MappingGroupId,
+            ElectionIds = job.ElectionIds,
             RequestedBy = job.RequestedBy,
             Source = "web",
             CliArgs = $"console job {job.JobId}",

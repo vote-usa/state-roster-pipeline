@@ -25,6 +25,8 @@ public static class Runner
         string? linksState = null;
         string? triggeredBy = null;
         string? addUser = null;
+        int? mappingGroup = null;
+        List<int>? electionIds = null;
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -42,6 +44,12 @@ public static class Runner
                     break;
                 case "--capture-only":
                     captureOnly = true;
+                    break;
+                case "--mapping-group" when i + 1 < args.Length:
+                    mappingGroup = int.Parse(args[++i]);
+                    break;
+                case "--elections" when i + 1 < args.Length:
+                    electionIds = args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(int.Parse).ToList();
                     break;
                 case "--keep-raw" when i + 1 < args.Length:
                     keepRaw = int.Parse(args[++i]);
@@ -97,6 +105,8 @@ public static class Runner
                           --capture-only       Stop after the capture stage
                           --normalize <id>     Skip capture and normalize an existing capture (a capture id, or
                                                dry-... from a dry run). The year comes from the capture.
+                          --mapping-group <id> Build candidates with this saved mapping group (WV and WA so far)
+                          --elections <ids>    With --normalize, build runs only for these recorded elections (e.g. 3,5)
                           --keep-raw <n>       Raw capture directories to keep per state (default: 3, 0 keeps all)
                           --triggered-by <who> Name recorded on the pass (default: current OS user)
                           --input-root <dir>   Pipeline data root for inputs (default: repo data/)
@@ -145,6 +155,8 @@ public static class Runner
             DryRun = dryRun,
             Wayback = wayback,
             Normalize = normalize,
+            MappingGroupId = mappingGroup,
+            ElectionIds = electionIds,
             CaptureOnly = captureOnly,
             KeepRaw = keepRaw,
             RequestedBy = triggeredBy ?? Environment.UserName,

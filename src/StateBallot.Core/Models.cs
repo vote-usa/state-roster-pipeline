@@ -14,6 +14,13 @@ public sealed class Election
     public string ElectionType { get; set; } = "";
     public string Jurisdiction { get; set; } = "state";
     public string SourceUrl { get; set; } = "";
+
+    /// <summary>
+    /// The recurring election this is one instance of: the same in every year, and on its own enough to identify
+    /// the series, so unique across every source. Opaque: compare it whole, never parse it. Its form is up to
+    /// each collector; a prefix such as "wa:" in some keys is that collector's habit, not a format.
+    /// </summary>
+    public string SeriesKey { get; set; } = "";
 }
 
 /// <summary>
