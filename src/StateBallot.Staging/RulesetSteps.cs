@@ -43,6 +43,22 @@ public static class RulesetSteps
     public static IEnumerable<int> Links(IEnumerable<TransformStep> steps) =>
         steps.Where(s => s.Kind == TransformKinds.Ruleset).Select(Id);
 
+    /// <summary>The ruleset and every ruleset that links to it, at any depth: referencing any of them runs it.</summary>
+    public static IReadOnlySet<int> RulesetsThatRun(int rulesetId, IEnumerable<Ruleset> rulesets)
+    {
+        var all = rulesets.ToList();
+        var found = new HashSet<int> { rulesetId };
+        bool grew;
+        do
+        {
+            grew = false;
+            foreach (var r in all)
+                if (!found.Contains(r.RulesetId) && Links(r.Steps).Any(found.Contains))
+                    grew = found.Add(r.RulesetId);
+        } while (grew);
+        return found;
+    }
+
     /// <summary>The rulesets a mapping references, at the target and on its inputs.</summary>
     public static IEnumerable<int> RulesetIds(TargetColumnMapping mapping) =>
         (mapping.RulesetIds ?? []).Concat((mapping.Inputs ?? []).SelectMany(i => i.RulesetIds ?? []));

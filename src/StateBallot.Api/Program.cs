@@ -33,6 +33,7 @@ builder.Services.AddConsoleAuth();
 builder.Services.AddSingleton<ColumnMappingStore>();
 builder.Services.AddSingleton<IMappingEvaluator, MappingEvaluator>();
 builder.Services.AddSingleton<RulesetStore>();
+builder.Services.AddSingleton<ElectionStore>();
 
 var app = builder.Build();
 app.Logger.LogInformation("Staging {Staging}, data root {DataRoot}", StagingDb.Describe(db.StagingConnectionString), dataRoot);
@@ -245,7 +246,7 @@ api.MapGet("/jobs/{id:int}", async (int id, CancellationToken ct) =>
 
 // The console calls a capture a "retrieve", so the messages a person reads here do too.
 // Queues a run and returns at once. Everything that can be refused is refused here, so a queued job is one that can start.
-api.MapPost("/jobs", async (StartJob body, ClaimsPrincipal user, CancellationToken ct) =>
+api.MapPost("/jobs", async (StartJob body, ClaimsPrincipal user, ColumnMappingStore mappings, ElectionStore elections, CancellationToken ct) =>
 {
     IResult Refuse(string error) => Results.BadRequest(new { error });
 
@@ -266,6 +267,18 @@ api.MapPost("/jobs", async (StartJob body, ClaimsPrincipal user, CancellationTok
         if (!DateOnly.TryParseExact(body.ElectionFilter, "yyyy-MM-dd", out _))
             return Refuse($"The election date must be yyyy-MM-dd, got '{body.ElectionFilter}'.");
         election = body.ElectionFilter;
+    }
+
+    if (body.MappingGroupId is { } groupId)
+    {
+        if (kind == JobStore.Capture)
+            return Refuse("A mapping group is only used when normalizing.");
+        if (await mappings.GetGroupAsync(groupId, ct) is not { } group)
+            return Refuse($"No mapping group {groupId}.");
+        if (group.StateCode != state)
+            return Refuse($"Mapping group '{group.Name}' is for {group.StateCode}, not {state}.");
+        if (CandidateMapper.MissingRequired((await mappings.GetSnapshotAsync(groupId, null, ct))!.Columns) is { Count: > 0 } missing)
+            return Refuse($"Mapping group '{group.Name}' does not map {string.Join(", ", missing)}.");
     }
 
     int year;
@@ -293,19 +306,35 @@ api.MapPost("/jobs", async (StartJob body, ClaimsPrincipal user, CancellationTok
         year = body.Year.Value;
     }
 
+    var electionIds = body.ElectionIds?.Distinct().ToList() ?? [];
+    if (electionIds.Count > 0)
+    {
+        if (kind != JobStore.Normalize)
+            return Refuse(kind == JobStore.Both
+                ? "Elections can only be chosen for a normalize job. A retrieve-and-normalize job doesn't know its elections until the retrieve finishes."
+                : "Elections can only be chosen for a normalize job.");
+        if (election is not null)
+            return Refuse("Choose elections or an election date, not both.");
+        var inRetrieve = (await elections.ForCaptureAsync(normalizeCaptureId!.Value, ct)).Select(e => e.ElectionId).ToHashSet();
+        if (electionIds.Where(id => !inRetrieve.Contains(id)).ToList() is [var missing, ..])
+            return Refuse($"Election {missing} is not in retrieve {normalizeCaptureId}.");
+    }
+
     if (await jobs.ActiveForStateAsync(state, ct) is { } active)
         return Results.Conflict(new { error = $"{entry.Name} already has job {active.JobId} {active.Status}. Wait for it to finish." });
 
-    var jobId = await jobs.EnqueueAsync(new JobStore.NewJob(state, year, kind, normalizeCaptureId, election, user.UserName()), ct);
+    var jobId = await jobs.EnqueueAsync(new JobStore.NewJob(state, year, kind, normalizeCaptureId, election, user.UserName(), body.MappingGroupId, electionIds), ct);
     return Results.Accepted($"/api/jobs/{jobId}", await jobs.GetAsync(jobId, ct));
 });
 
 api.MapRegionUrlApi(regionUrls, dataRoot);
 api.MapRulesetApi();
+api.MapElectionApi();
 
 app.MapMappingApi();
 
 app.Run();
 
 internal sealed record StartJob(
-    string? StateCode, int? Year, string? Kind, int? NormalizeCaptureId, string? ElectionFilter);
+    string? StateCode, int? Year, string? Kind, int? NormalizeCaptureId, string? ElectionFilter, int? MappingGroupId,
+    IReadOnlyList<int>? ElectionIds);

@@ -60,13 +60,16 @@ A run has two stages. The **capture** fetches every source page for a state and 
 | `Captures` | one fetch of a state and year | who ran it, args, version and git sha, Wayback stamp, status, raw directory, fetch count, bytes, fetch log hash, log, and a snapshot of the source links it used (`LinksJson`) |
 | `CaptureFetches` | one HTTP request | role and keys the collector tagged it with (e.g. `county-guide` {election, county}), method, URL, request body hash, status, content type, size, payload hash, file name, duration, error |
 | `CollectionPasses` | one normalization of a capture | `CaptureId`, who ran it, args, version and git sha, log, gaps, source manifest with payload hashes, counts |
-| `Runs` | one election | the election's own fields, pending flag, counts, resolution columns |
+| `Runs` | one election | the election's own fields, the recorded election (`ElectionId`, when the collector discovers elections), pending flag, counts, the mapping group and version its candidates were built with (if any), resolution columns |
+| `CaptureElections` | one capture showing one election | `CaptureId`, `ElectionId`; written whenever elections are recorded (discover, or the start of a normalize) |
+| `JobElections`, `PassElections` | one chosen election of a normalize job, or of its pass | `JobId` or `PassId`, `ElectionId`. None means every election |
+| `Elections` | one election a collector discovered, past ones included | state, date, source election id (unique together), type, name, `SeriesKey` (the same election in other years; unique across sources and opaque, so compare it whole and never parse it, since its form is up to each collector), the mapping group its candidates are built with and whether it was `inherited` from the series or `assigned`, first and last capture that showed it |
 | `RunCandidates`, `RunMeasures` | one row per candidate or measure | the collector output, plus resolution columns |
 | `RunCountyBallots` + `...Candidates` / `...Measures` | one county's ballot for that election | what that county's voters see, verbatim |
 | `PassCountyDirectory` | state level | county elections offices, belongs to no election |
 | `PassProposedMeasures` | state level | statewide measures with no ballot date yet |
 | `PassUnassignedRows` | exception log | rows whose election could not be identified, with the reason |
-| `Jobs` | one run requested from the console | what to run (`capture`, `normalize` of a named capture, or `both`), optional election filter, who asked, status, and the capture and pass it produced |
+| `Jobs` | one run requested from the console | what to run (`capture`, `normalize` of a named capture, or `both`), optional election filter and mapping group, who asked, status, and the capture and pass it produced |
 | `RegionUrls` | one URL a person keeps for a state, or for counties and a city in it | the URL, its type (`official_landing`, `ballotpedia`, `candidate_data`, `measure_data`), counties (JSON), city, a deleted flag, who last edited it. For people to read; collectors use `SourceLinks` |
 | `RegionUrlVersions` | one add, edit, delete or revert of a region URL | the URL's fields as saved, the action, who and when. The console's edit history and change log |
 | `Users` | one person who can sign in to the run console | user name, password hash (ASP.NET Core Identity `PasswordHasher`), disabled flag, failed sign-ins in a row, lockout end, last sign-in. No roles: every user can do everything. Added with `--add-user <name>` |
@@ -158,6 +161,11 @@ Adding one: a new class `M00n_<Name>` with `[Migration(n, "<description>")]`, im
 | 10 | `M010_Users` | `Users`, who can sign in to the run console |
 | 11 | `M011_Rulesets` | `Rulesets`, `RulesetSteps`, `RulesetStepParams` |
 | 12 | `M012_MappingRulesets` | `TargetMappingRulesets`, `MappingInputRulesets`. Drops `TransformSteps` and `TransformStepParams` without copying them |
+| 13 | `M013_MappingVersions` | `MappingVersions`, `IgnoredColumns`, `MappingInputs.SourceTable`. `TargetMappings` hang off a version, not the group |
+| 14 | `M014_RowFilters` | `RowFilters`, which source rows a mapping version treats as candidates |
+| 15 | `M015_JobMappingGroup` | `MappingGroupId` on `Jobs` and `Runs`, the mapping group candidates are built with, and `Runs.MappingVersionId`, the version used |
+| 16 | `M016_Elections` | `Elections`, each with its series key and mapping group, `CaptureElections`, and `Runs.ElectionId` |
+| 17 | `M017_ChosenElections` | `JobElections`, `PassElections`, the elections a normalize job asked for and its pass was limited to |
 
 ## Tests
 

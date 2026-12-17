@@ -14,6 +14,28 @@ public class WaMapperTests
     };
 
     [Fact]
+    public void SourceFields_FlattenCategoryRaceAndCandidate_WithoutMeasureTextOrTheCandidateList()
+    {
+        var category = new GuideCategory { Name = "Legislative Candidates", CategoryCode = "LEG" };
+        var race = new GuideRace
+        {
+            RaceID = "77", Name = "State Representative Pos. 1", Jurisdiction = "Legislative District 5",
+            ShortDescription = "<p>measure text</p>", Candidates = [new GuideCandidate { BallotName = "Other" }],
+        };
+        var candidate = new GuideCandidate { BallotID = "9", BallotName = "Jane Q. Public", PartyName = "(Prefers Democratic Party)" };
+
+        var fields = WaMapper.SourceFields(category, race, candidate);
+
+        Assert.Equal("LEG", fields["Category.CategoryCode"]);
+        Assert.Equal("State Representative Pos. 1", fields["Race.Name"]);
+        Assert.Equal("Legislative District 5", fields["Race.Jurisdiction"]);
+        Assert.Equal("False", fields["Race.MultiCounty"]);
+        Assert.Equal("Jane Q. Public", fields["Candidate.BallotName"]);
+        Assert.Equal("(Prefers Democratic Party)", fields["Candidate.PartyName"]);
+        Assert.DoesNotContain(fields.Keys, k => k.Contains("ShortDescription") || k.Contains("Candidates"));
+    }
+
+    [Fact]
     public void ToCandidateRow_MapsFieldsAndNormalizesParty()
     {
         var category = new GuideCategory { Name = "Statewide Candidates", CategoryCode = "STW" };

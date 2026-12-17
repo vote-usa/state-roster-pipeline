@@ -65,10 +65,14 @@ public sealed class RunWriter
             cancellationToken: ct));
     }
 
+    /// <summary>The recorded election a run is for and the mapping group version its candidates were built with.</summary>
+    public sealed record RunElection(int? ElectionId, int? MappingGroupId, int? MappingVersionId);
+
     public sealed record PassResult(IReadOnlyList<ElectionRun> Runs, int UnassignedRowCount);
 
     public async Task<PassResult> CompletePassAsync(
-        int passId, CollectResult result, string summary, string logText, CancellationToken ct = default)
+        int passId, CollectResult result, string summary, string logText, Func<ElectionOut, RunElection>? runElection = null,
+        CancellationToken ct = default)
     {
         var elections = result.Elections.Select(ResultWriter.ToElectionOut).ToList();
         var pendingIds = result.PendingElections.Select(p => p.ElectionId).ToHashSet(StringComparer.Ordinal);
@@ -109,15 +113,16 @@ public sealed class RunWriter
             var electionMeasures = measures.ByElection.GetValueOrDefault(i) ?? [];
             var electionBallots = ballots.ByElection.GetValueOrDefault(i) ?? [];
             var isPending = pendingIds.Contains(election.ElectionId);
+            var link = runElection?.Invoke(election) ?? new RunElection(null, null, null);
 
             var runId = await cn.ExecuteScalarAsync<int>(new CommandDefinition(
                 """
                 INSERT INTO Runs (PassId, StateCode, Year, ElectionDate, ElectionType, ElectionName, SourceElectionId,
                     Jurisdiction, OcdDivisionId, SourceUrl, Status, IsPending,
-                    CandidateCount, MeasureCount, CountyBallotCount, CreatedAt)
+                    CandidateCount, MeasureCount, CountyBallotCount, MappingGroupId, MappingVersionId, ElectionId, CreatedAt)
                 VALUES (@PassId, @State, @Year, @ElectionDate, @ElectionType, @Name, @ElectionId,
                     @Jurisdiction, @OcdDivisionId, @SourceUrl, @Status, @IsPending,
-                    @CandidateCount, @MeasureCount, @CountyBallotCount, UTC_TIMESTAMP());
+                    @CandidateCount, @MeasureCount, @CountyBallotCount, @MappingGroupId, @MappingVersionId, @ElectionRecordId, UTC_TIMESTAMP());
                 SELECT LAST_INSERT_ID();
                 """,
                 new
@@ -137,6 +142,9 @@ public sealed class RunWriter
                     CandidateCount = electionCandidates.Count,
                     MeasureCount = electionMeasures.Count,
                     CountyBallotCount = electionBallots.Count,
+                    link.MappingGroupId,
+                    link.MappingVersionId,
+                    ElectionRecordId = link.ElectionId,
                 },
                 transaction: tx, cancellationToken: ct));
 
@@ -231,6 +239,14 @@ public sealed class RunWriter
 
         await tx.CommitAsync(ct);
         return new PassResult(runs, unassigned.Count);
+    }
+
+    public async Task RecordPassElectionsAsync(int passId, IEnumerable<int> electionIds, CancellationToken ct = default)
+    {
+        await using var cn = await _db.OpenStagingAsync(ct);
+        await cn.ExecuteAsync(new CommandDefinition(
+            "INSERT IGNORE INTO PassElections (PassId, ElectionId) VALUES (@PassId, @ElectionId)",
+            electionIds.Select(id => new { PassId = passId, ElectionId = id }), cancellationToken: ct));
     }
 
     public async Task FailPassAsync(int passId, string error, string logText, CancellationToken ct = default)
