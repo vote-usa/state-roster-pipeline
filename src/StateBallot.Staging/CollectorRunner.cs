@@ -507,8 +507,8 @@ public sealed class CollectorRunner
     }
 
     /// <summary>
-    /// The state's links for a capture. A stored run reads them from the staging database and
-    /// fails when the state has none there. A dry run uses the database when it can reach it
+    /// The state's links for a capture. A stored run reads them from the staging database, with any
+    /// roster URL that replaces a link in its place, and fails when the state has none there. A dry run uses the database when it can reach it
     /// and the state has rows, otherwise the seed file, so it still works with no database.
     /// </summary>
     private async Task<SourceLinkSet> LoadLinksAsync(
@@ -522,7 +522,7 @@ public sealed class CollectorRunner
                 : new MySqlConnectionStringBuilder(_db.StagingConnectionString) { ConnectionTimeout = 3 }.ConnectionString;
             try
             {
-                if (await new LinkStore(connection).LoadAsync(state, ct) is { } fromDb)
+                if (await new LinkStore(connection).LoadForCaptureAsync(state, ct) is { } fromDb)
                 {
                     log.WriteLine($"Links: {fromDb.Origin} ({fromDb.Links.Count} links, {fromDb.Parameters.Count} parameters)");
                     return fromDb;

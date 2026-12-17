@@ -44,6 +44,57 @@ public sealed class LinkStore
             $"{builder.Database}.SourceLinks");
     }
 
+    /// <summary>A roster URL that replaces one of the state's links (RegionUrls with a LinkKey).</summary>
+    public sealed record Replacement(int UrlId, string LinkKey, string LinkVariant, string Url, string UpdatedBy);
+
+    /// <summary>
+    /// The state's links for a retrieve: <see cref="LoadAsync"/> with each roster URL that replaces a
+    /// link in place of that link's URL. Null when the state has no links. Export keeps using
+    /// <see cref="LoadAsync"/>, so roster URLs never reach the seed files.
+    /// </summary>
+    public async Task<SourceLinkSet?> LoadForCaptureAsync(string stateCode, CancellationToken ct = default)
+    {
+        if (await LoadAsync(stateCode, ct) is not { } links)
+            return null;
+        await using var cn = await OpenAsync(ct);
+        var replacements = (await cn.QueryAsync<Replacement>(new CommandDefinition(
+            """
+            SELECT UrlId, LinkKey, LinkVariant, Url, UpdatedBy FROM RegionUrls
+            WHERE StateCode = @state AND LinkKey IS NOT NULL AND NOT IsDeleted ORDER BY UrlId
+            """,
+            new { state = links.StateCode }, cancellationToken: ct))).AsList();
+        return Replace(links, replacements);
+    }
+
+    /// <summary>
+    /// A copy of the set with each replacement's URL in place of its link's, and a note on the link saying
+    /// which roster URL it came from. Throws when a replacement names a link the set doesn't have.
+    /// </summary>
+    public static SourceLinkSet Replace(SourceLinkSet links, IReadOnlyList<Replacement> replacements)
+    {
+        if (replacements.Count == 0)
+            return links;
+        var byLink = replacements.ToDictionary(r => (r.LinkKey, r.LinkVariant.ToLowerInvariant()));
+        foreach (var r in replacements)
+        {
+            if (!links.Links.Any(l => l.Key == r.LinkKey && l.VariantKey == r.LinkVariant.ToLowerInvariant()))
+                throw new InvalidOperationException(
+                    $"Roster URL {r.UrlId} replaces the {links.StateCode} {SourceLinkSet.Describe(r.LinkKey, r.LinkVariant)} link, " +
+                    $"which {links.Origin} no longer has. Edit or delete that URL on the state's page.");
+        }
+
+        var replaced = links.Links.Select(l => byLink.TryGetValue((l.Key, l.VariantKey), out var r)
+            ? new SourceLink
+            {
+                Key = l.Key, Variant = l.Variant, Url = r.Url, Format = l.Format, Kind = l.Kind, Active = l.Active,
+                Notes = $"Roster URL {r.UrlId}, set by {r.UpdatedBy}, in place of {l.Url}",
+            }
+            : l);
+        return new SourceLinkSet(
+            links.StateCode, replaced, links.Parameters,
+            $"{links.Origin} with roster URL {string.Join(", ", replacements.Select(r => r.UrlId))}");
+    }
+
     /// <summary>Inserts every seed row the database is missing. Existing rows are kept as they are.</summary>
     public async Task<SeedReport> SeedAsync(string dataRoot, CancellationToken ct = default)
     {

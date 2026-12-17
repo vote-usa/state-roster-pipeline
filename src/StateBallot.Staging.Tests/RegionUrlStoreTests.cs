@@ -128,6 +128,60 @@ public sealed class RegionUrlStoreTests : IAsyncLifetime
         Assert.Equal(["2026-10-15T10:00:00Z", "2026-10-08T10:00:00Z"], (await _urls.HistoryAsync(url.UrlId)).Select(v => v.LastUsedAt));
     }
 
+    private const string WvApi = "https://candidates.wvsos.gov/candidate-web-api/candidates";
+
+    private static RegionUrlStore.SaveUrl WvLink(string url, string? linkKey = "candidates-page") =>
+        RegionUrlStore.Clean(new("WV", [], null, url, "candidate_data", "tester", linkKey));
+
+    [Fact]
+    public async Task ALinkedRosterUrl_IsWhatARetrieveLoads_UntilItIsDeleted()
+    {
+        var store = new LinkStore(_db.StagingConnectionString);
+        Assert.Equal(WvApi, (await store.LoadForCaptureAsync("WV"))!.Url("candidates-page"));
+
+        var url = await _urls.AddAsync(WvLink("https://example.gov/wv/candidates"));
+        Assert.Equal(("candidates-page", ""), (url.LinkKey, url.LinkVariant));
+        var loaded = (await store.LoadForCaptureAsync("WV"))!;
+        Assert.Equal("https://example.gov/wv/candidates", loaded.Url("candidates-page"));
+        Assert.EndsWith($"with roster URL {url.UrlId}", loaded.Origin);
+        Assert.Equal(WvApi, (await store.LoadAsync("WV"))!.Url("candidates-page"));
+
+        await _urls.UpdateAsync(url.UrlId, WvLink("https://example.gov/wv/candidates", linkKey: null));
+        Assert.Equal(WvApi, (await store.LoadForCaptureAsync("WV"))!.Url("candidates-page"));
+
+        var history = await _urls.HistoryAsync(url.UrlId);
+        await _urls.RevertAsync(url.UrlId, history[^1].VersionId, "tester");
+        Assert.Equal("https://example.gov/wv/candidates", (await store.LoadForCaptureAsync("WV"))!.Url("candidates-page"));
+
+        await _urls.DeleteAsync(url.UrlId, "tester");
+        Assert.Equal(WvApi, (await store.LoadForCaptureAsync("WV"))!.Url("candidates-page"));
+    }
+
+    [Fact]
+    public async Task ALinkedRosterUrl_MustNameAFetchLink_NotTakenByAnotherUrl_WithPlaceholdersItCanFill()
+    {
+        Assert.Contains("no active nope link", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            _urls.AddAsync(WvLink("https://example.gov/a", "nope")))).Message);
+        Assert.Contains("no active home link", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            _urls.AddAsync(WvLink("https://example.gov/a", "home")))).Message);
+        Assert.Contains("can't fill {year}", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            _urls.AddAsync(WvLink("https://example.gov/{year}/a")))).Message);
+
+        var first = await _urls.AddAsync(WvLink("https://example.gov/a"));
+        Assert.Contains($"URL {first.UrlId} already replaces", (await Assert.ThrowsAsync<ArgumentException>(() =>
+            _urls.AddAsync(WvLink("https://example.gov/b")))).Message);
+        var second = await _urls.AddAsync(WvLink("https://example.gov/b", linkKey: null));
+        await Assert.ThrowsAsync<ArgumentException>(() => _urls.UpdateAsync(second.UrlId, WvLink("https://example.gov/b")));
+        await _urls.UpdateAsync(first.UrlId, WvLink("https://example.gov/a/2"));
+    }
+
+    [Fact]
+    public async Task FetchLinks_AreTheStatesActiveFetchLinks()
+    {
+        var link = Assert.Single(await _urls.FetchLinksAsync("WV"));
+        Assert.Equal(("candidates-page", "", WvApi, "json"), (link.Key, link.Variant, link.Url, link.Format));
+    }
+
     [Fact]
     public async Task Counties_ComeFromRunsAndUrls()
     {

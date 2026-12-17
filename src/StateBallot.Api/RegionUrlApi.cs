@@ -6,7 +6,7 @@ namespace StateBallot.Api;
 
 /// <summary>
 /// The URLs a person keeps on a state's page in the console: for the state, or for counties and a
-/// city in it. Refusals answer 400 with { error }, like POST /jobs, and an unknown state or URL 404.
+/// city in it. A roster URL can replace one of the links a retrieve fetches. Refusals answer 400 with { error }, like POST /jobs, and an unknown state or URL 404.
 /// Every change records the signed-in user as its editor.
 /// </summary>
 public static class RegionUrlApi
@@ -31,7 +31,8 @@ public static class RegionUrlApi
             try
             {
                 return (RegionUrlStore.Clean(new RegionUrlStore.SaveUrl(
-                    state, body.Counties ?? [], body.City, body.Url ?? "", body.UrlType ?? "", user.UserName())), null);
+                    state, body.Counties ?? [], body.City, body.Url ?? "", body.UrlType ?? "", user.UserName(),
+                    body.LinkKey, body.LinkVariant)), null);
             }
             catch (ArgumentException ex)
             {
@@ -41,7 +42,12 @@ public static class RegionUrlApi
 
         api.MapGet("/states/{code}/urls", async (string code, CancellationToken ct) =>
             KnownState(code) is { } state
-                ? Results.Ok(new { urls = await urls.ListAsync(state, ct), counties = await urls.CountiesAsync(state, ct) })
+                ? Results.Ok(new
+                {
+                    urls = await urls.ListAsync(state, ct),
+                    counties = await urls.CountiesAsync(state, ct),
+                    links = await urls.FetchLinksAsync(state, ct),
+                })
                 : Results.NotFound(new { error = $"No state {code} in the catalog." }));
 
         api.MapGet("/states/{code}/urls/history", async (string code, CancellationToken ct) =>
@@ -108,7 +114,8 @@ public static class RegionUrlApi
     }
 
     internal sealed record SaveUrlBody(
-        string? StateCode, IReadOnlyList<string>? Counties, string? City, string? Url, string? UrlType);
+        string? StateCode, IReadOnlyList<string>? Counties, string? City, string? Url, string? UrlType,
+        string? LinkKey = null, string? LinkVariant = null);
 
     internal sealed record RevertBody(int? VersionId);
 }

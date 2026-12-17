@@ -212,6 +212,10 @@ public sealed partial class SourceLinkSet
 
     public static string Describe(string key, string variant) => variant.Length == 0 ? key : $"{key}/{variant}";
 
+    /// <summary>The placeholder names a URL template uses, such as "year", in order of first use.</summary>
+    public static IReadOnlyList<string> PlaceholdersIn(string url) =>
+        PlaceholderRegex().Matches(url).Select(m => m.Groups[1].Value).Distinct().ToList();
+
     private static readonly IEqualityComparer<(string, string)> Comparer = new KeyComparer();
 
     /// <summary>A copy with blanks as null, the variant lower-cased, and default kind/active as null, as stored in seed files.</summary>
