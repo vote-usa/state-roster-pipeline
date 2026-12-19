@@ -154,6 +154,13 @@ cd ../state-roster-client && npm ci && npm run dev   # http://localhost:5173, se
 ```
 
 Both ways use ports 5080 and 5173, so stop one before starting the other (`docker compose stop web api`).
+The database can keep running when you switch. `docker compose down -v` deletes the MySQL volume and all its data.
+
+If something fails:
+
+- **API returns 503, or `/me` returns 500:** check `docker compose logs api` and that MySQL is running.
+- **Port 5173 cannot be bound:** check for a port conflict or Docker Desktop/WSL port forwarding.
+- **Frontend image does not build:** check that `../state-roster-client` exists.
 
 A state's page also keeps Overview and Roster URLs for the state, or for counties and a city in it. People add, edit, delete and revert them there, and every change is kept as a version (`RegionUrls`, `RegionUrlVersions`). A whole-state roster URL can replace one of the links a retrieve fetches, and retrieves then use it (see "Source links" in `db/README.md`). The National – US States index lists a state's saved URLs, or the links its latest good run fetched when it has none saved in a column. The endpoints are in `src/StateBallot.Api/RegionUrlApi.cs`.
 
@@ -193,6 +200,17 @@ secret (a PAT with Contents write on `vote-usa/state-roster-data`).
 dotnet run --project src/StateBallot.Cli -- \
   --state CA --input-root ./data --output-root ../state-roster-data
 ```
+
+## Adding a test user
+
+You need a test user to use the console, whether you run it locally or with Docker. From the repository root, with .NET 8 SDK installed:
+
+```bash
+docker compose up -d --wait mysql
+dotnet run --project src/StateBallot.Cli -- --add-user test_username
+```
+
+Replace `test_username` with the username you want to create.
 
 ## Adding a state
 
